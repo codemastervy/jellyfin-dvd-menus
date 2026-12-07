@@ -1,0 +1,76 @@
+name: native
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ALPINE_IMAGE: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+  JELLYFIN_IMAGE: jellyfin/jellyfin:12.4.20261026-211555@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+
+jobs:
+  build-host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build static dvdnav-host (musl, pinned libdvdread/libdvdnav + patches)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$ALPINE_IMAGE" sh -euc '
+            apk add --no-cache build-base meson ninja pkgconf linux-headers curl xz patch file >/dev/null
+            native/build.sh /src/out
+            file /src/out/dvdnav-host
+            file /src/out/dvdnav-host | grep -q "static-pie linked\|statically linked"
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dvdnav-host-linux-x64
+          path: out/
+          if-no-files-found: error
+
+  testdiscs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dvdauthor + ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq dvdauthor ffmpeg >/dev/null
+      - name: Generate test discs
+        run: python3 -I tests/testdiscs/build.py discs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testdiscs
+          path: |
+            discs/*/VIDEO_TS/
+            discs/*.dvdmenu
+          if-no-files-found: error
+
+  fidelity-in-jellyfin:
+    needs: [build-host, testdiscs]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dvdnav-host-linux-x64
+          path: t/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: testdiscs
+          path: t/discs/
+      - name: Run spike checks inside the stock Jellyfin 12.4 image (default Docker seccomp)
+        run: |
+          chmod +x t/dvdnav-host
+          cp tests/fidelity/spike.sh t/
+          ls -R t | head -40
+          mkdir -p traces && chmod 777 traces
+          docker run --rm -v "$PWD/t:/t:ro" -v "$PWD/traces:/out" --entrypoint /bin/sh "$JELLYFIN_IMAGE" \
+            /t/spike.sh /t/dvdnav-host /t/discs /out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: traces
+          path: traces/

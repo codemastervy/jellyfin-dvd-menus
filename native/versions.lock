@@ -1,0 +1,4 @@
+# Pinned native dependencies. The weekly version check (CI) compares these with upstream.
+# name        version  url                                                                                  sha256
+libdvdread    7.1.1    https://download.videolan.org/pub/videolan/libdvdread/7.1.1/libdvdread-7.1.1.tar.xz  a0d47876548bec806774bbf8dbf20bb19ba139464383156b32eb8e59915b90a9
+libdvdnav     7.0.0    https://download.videolan.org/pub/videolan/libdvdnav/7.0.0/libdvdnav-7.0.0.tar.xz    a2a18f5ad36d133c74bf9106b6445806fa253b09141a46392550394b647b221e

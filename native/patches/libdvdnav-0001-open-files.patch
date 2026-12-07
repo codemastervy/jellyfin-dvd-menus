@@ -1,0 +1,123 @@
+diff -ruN a/libdvdnav-7.0.0/src/dvdnav/dvdnav.h b/libdvdnav-7.0.0/src/dvdnav/dvdnav.h
+--- a/libdvdnav-7.0.0/src/dvdnav/dvdnav.h	2026-12-08 11:50:28
++++ b/libdvdnav-7.0.0/src/dvdnav/dvdnav.h	2026-12-08 11:50:28
+@@ -120,6 +120,16 @@
+                                     void *priv, const dvdnav_logger_cb *,
+                                     dvdnav_stream_cb *stream_cb);
+ 
++/*
++ * Like dvdnav_open2, but every file access goes through a caller-supplied
++ * libdvdread filesystem (a dvd_reader_filesystem_h *, see dvdread/dvd_filesystem.h,
++ * libdvdread >= 7.1). "path" is the root of the VIDEO_TS tree inside that
++ * filesystem. The caller keeps ownership of fs and must outlive the handle.
++ */
++DVDNAV_API dvdnav_status_t dvdnav_open_files(dvdnav_t **dest,
++                                  void *priv, const dvdnav_logger_cb *,
++                                  const char *path, void *fs);
++
+ DVDNAV_API dvdnav_status_t dvdnav_dup(dvdnav_t **dest, dvdnav_t *src);
+ DVDNAV_API dvdnav_status_t dvdnav_free_dup(dvdnav_t * _this);
+ 
+diff -ruN a/libdvdnav-7.0.0/src/dvdnav.c b/libdvdnav-7.0.0/src/dvdnav.c
+--- a/libdvdnav-7.0.0/src/dvdnav.c	2026-12-08 11:50:28
++++ b/libdvdnav-7.0.0/src/dvdnav.c	2026-12-08 11:50:28
+@@ -151,7 +151,8 @@
+ static dvdnav_status_t dvdnav_open_common(dvdnav_t** dest,
+                                           void *priv, const dvdnav_logger_cb *logcb,
+                                           const char *path,
+-                                          dvdnav_stream_cb *stream_cb) {
++                                          dvdnav_stream_cb *stream_cb,
++                                          void *fs) {
+   dvdnav_t *this;
+   struct timeval time;
+ 
+@@ -174,6 +175,12 @@
+   if(!this->vm) {
+     goto fail;
+   }
++#if DVDREAD_VERSION >= DVDREAD_VERSION_CODE(7,1,0)
++  this->vm->fs = (dvd_reader_filesystem_h *)fs;
++#else
++  if(fs)
++    goto fail;
++#endif
+   if(!vm_reset(this->vm, path, priv, stream_cb)) {
+     goto fail;
+   }
+@@ -213,24 +220,32 @@
+ }
+ 
+ dvdnav_status_t dvdnav_open(dvdnav_t** dest, const char *path) {
+-  return dvdnav_open_common(dest, NULL, NULL, path, NULL);
++  return dvdnav_open_common(dest, NULL, NULL, path, NULL, NULL);
+ }
+ 
+ dvdnav_status_t dvdnav_open2(dvdnav_t** dest,
+                              void *priv,const dvdnav_logger_cb *logcb,
+                              const char *path) {
+-  return dvdnav_open_common(dest, priv, logcb, path, NULL);
++  return dvdnav_open_common(dest, priv, logcb, path, NULL, NULL);
+ }
+ 
+ dvdnav_status_t dvdnav_open_stream(dvdnav_t** dest,
+                                    void *priv, dvdnav_stream_cb *stream_cb) {
+-  return dvdnav_open_common(dest, priv, NULL, NULL, stream_cb);
++  return dvdnav_open_common(dest, priv, NULL, NULL, stream_cb, NULL);
+ }
+ 
+ dvdnav_status_t dvdnav_open_stream2(dvdnav_t** dest,
+                                     void *priv,const dvdnav_logger_cb *logcb,
+                                     dvdnav_stream_cb *stream_cb) {
+-  return dvdnav_open_common(dest, priv, logcb, NULL, stream_cb);
++  return dvdnav_open_common(dest, priv, logcb, NULL, stream_cb, NULL);
++}
++
++dvdnav_status_t dvdnav_open_files(dvdnav_t** dest,
++                                  void *priv, const dvdnav_logger_cb *logcb,
++                                  const char *path, void *fs) {
++  if(!path || !fs)
++    return DVDNAV_STATUS_ERR;
++  return dvdnav_open_common(dest, priv, logcb, path, NULL, fs);
+ }
+ 
+ dvdnav_status_t dvdnav_close(dvdnav_t *this) {
+diff -ruN a/libdvdnav-7.0.0/src/vm/vm.c b/libdvdnav-7.0.0/src/vm/vm.c
+--- a/libdvdnav-7.0.0/src/vm/vm.c	2026-12-08 11:50:28
++++ b/libdvdnav-7.0.0/src/vm/vm.c	2026-12-08 11:50:28
+@@ -426,6 +426,11 @@
+     dvd_logger_cb dvdread_logcb = { .pf_log = dvd_reader_logger_handler };
+     /* Only install log handler if we have one ourself */
+     dvd_logger_cb *p_dvdread_logcb = vm->logcb.pf_log ? &dvdread_logcb : NULL;
++#if DVDREAD_VERSION >= DVDREAD_VERSION_CODE(7,1,0)
++    if(dvdroot && vm->fs)
++        vm->dvd = DVDOpenFiles(vm, p_dvdread_logcb, dvdroot, vm->fs);
++    else
++#endif
+     if(dvdroot)
+         vm->dvd = DVDOpen2(vm, p_dvdread_logcb, dvdroot);
+     else if(vm->priv && vm->dvdstreamcb.pf_read)
+@@ -470,6 +475,11 @@
+       /* return 0; Not really used for now.. */
+     }
+     /* ifoRead_TXTDT_MGI(vmgi); Not implemented yet */
++#if DVDREAD_VERSION >= DVDREAD_VERSION_CODE(7,1,0)
++    if(vm->fs) {
++      /* no raw device behind a caller filesystem: nothing to read */
++    } else
++#endif
+     if(dvd_read_name(vm, vm->dvd_name, vm->dvd_serial, dvdroot) != 1) {
+       Log1(vm, "vm: dvd_read_name failed");
+     }
+diff -ruN a/libdvdnav-7.0.0/src/vm/vm.h b/libdvdnav-7.0.0/src/vm/vm.h
+--- a/libdvdnav-7.0.0/src/vm/vm.h	2026-12-08 11:50:28
++++ b/libdvdnav-7.0.0/src/vm/vm.h	2026-12-08 11:50:28
+@@ -72,6 +72,9 @@
+   dvdnav_stream_cb streamcb;
+   dvd_reader_t *dvd;
+   dvd_reader_stream_cb dvdstreamcb;
++#if DVDREAD_VERSION >= DVDREAD_VERSION_CODE(7,1,0)
++  dvd_reader_filesystem_h *fs; /* caller-owned filesystem (dvdnav_open_files) */
++#endif
+   ifo_handle_t *vmgi;
+   ifo_handle_t *vtsi;
+   dvd_state_t   state;

@@ -1,0 +1,8 @@
+DVD Menus for Jellyfin
+Unofficial, not affiliated with the Jellyfin project or VideoLAN.
+
+The dvdnav-host helper statically links:
+  libdvdnav  (https://code.videolan.org/videolan/libdvdnav)  GPL-2.0-or-later
+  libdvdread (https://code.videolan.org/videolan/libdvdread) GPL-2.0-or-later
+Exact versions and checksums: native/versions.lock. Local changes: native/patches/.
+All DVD navigation logic is libdvdnav's; this project only feeds it data and reports its state.
