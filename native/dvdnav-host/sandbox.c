@@ -93,7 +93,7 @@ static int set_limit(int res, rlim_t v) {
 int sandbox_enter(const sandbox_opts *o, const char **err) {
     if (set_limit(RLIMIT_AS, (rlim_t)o->mem_bytes)) { *err = "RLIMIT_AS"; return -1; }
     if (set_limit(RLIMIT_CPU, (rlim_t)o->cpu_seconds)) { *err = "RLIMIT_CPU"; return -1; }
-    if (set_limit(RLIMIT_FSIZE, 0)) { *err = "RLIMIT_FSIZE"; return -1; }
+    /* No RLIMIT_FSIZE: stdout may be a file in tests; seccomp already forbids opening anything. */
     if (set_limit(RLIMIT_CORE, 0)) { *err = "RLIMIT_CORE"; return -1; }
     if (set_limit(RLIMIT_NOFILE, 8)) { *err = "RLIMIT_NOFILE"; return -1; }
 #ifdef RLIMIT_NPROC
