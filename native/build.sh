@@ -23,7 +23,7 @@ for p in "$HERE"/patches/libdvdnav-*.patch; do
   patch -d "$DVDNAV" -p2 --fuzz=0 --forward < "$p"
 done
 
-CFLAGS_HARD="-O2 -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+CFLAGS_HARD="-O2 -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2 -D_LARGEFILE64_SOURCE"
 (cd "$DVDREAD" && CFLAGS="$CFLAGS_HARD" meson setup build --prefix="$PREFIX" --default-library=static \
    -Dlibdvdcss=disabled --buildtype=plain && ninja -C build install)
 (cd "$DVDNAV" && CFLAGS="$CFLAGS_HARD" PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" meson setup build --prefix="$PREFIX" \
