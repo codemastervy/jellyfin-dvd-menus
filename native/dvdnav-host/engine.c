@@ -17,6 +17,14 @@ static int cur_domain(dvdnav_t *nav) {
     return 0;
 }
 
+/* VM position in every domain (patch 0003); vts is 0 in VMGM/first play. */
+static void position(dvdnav_t *nav, int32_t *vts, int32_t *pgcn, int32_t *pgn, int32_t *cell) {
+    int32_t dom = 0;
+    *vts = *pgcn = *pgn = *cell = 0;
+    if (dvdnav_get_position_info(nav, &dom, vts, pgcn, pgn, cell) != DVDNAV_STATUS_OK) return;
+    if (dom == DVD_DOMAIN_FirstPlay || dom == DVD_DOMAIN_VMGM) *vts = 0;
+}
+
 static const char *domain_name(int d) {
     static const char *n[] = { "?", "FP", "VMGM", "VTSM", "VTS" };
     return (d >= 0 && d <= 4) ? n[d] : "?";
@@ -74,9 +82,10 @@ static int pump(engine *e, int mode, int64_t target) {
             dvdnav_wait_skip(e->nav);
             break;
         case DVDNAV_CELL_CHANGE: {
-            int32_t title = 0, pgcn = 0, pgn = 0;
+            int32_t vts = 0, pgcn = 0, pgn = 0, celln = 0;
             dvdnav_cell_change_event_t *c = (dvdnav_cell_change_event_t *)b;
-            dvdnav_current_title_program(e->nav, &title, &pgcn, &pgn);
+            position(e->nav, &vts, &pgcn, &pgn, &celln);
+            e->vts = vts;
             int d = cur_domain(e->nav);
             if (d != e->start_domain || pgcn != e->start_pgcn || e->vts != e->start_vts) e->pgc_changed = 1;
             if (d == e->domain && pgcn == e->pgcn && c->cellN <= e->cell) e->pgc_changed = 1; /* restart */
@@ -269,12 +278,13 @@ static void ap(sb *s, const char *fmt, ...) {
 int eng_state_json(engine *e, char *out, int cap) {
     sb s = { out, cap, 0 };
     static const char *ph[] = { "menu", "play", "still", "stop", "error" };
-    int32_t title = 0, pgcn = 0, pgn = 0, t2 = 0, part = 0;
+    int32_t title = 0, pgcn = 0, pgn = 0, t2 = 0, part = 0, vts = 0, celln = 0;
     dvdnav_current_title_program(e->nav, &title, &pgcn, &pgn);
     dvdnav_current_title_info(e->nav, &t2, &part);
+    position(e->nav, &vts, &pgcn, &pgn, &celln);
     int d = cur_domain(e->nav);
     ap(&s, "{\"v\":%ld,\"phase\":\"%s\",\"domain\":\"%s\",\"vts\":%d,\"title\":%d,\"part\":%d,\"pgcn\":%d,\"pgn\":%d,\"cell\":%d",
-       e->version, ph[e->phase], domain_name(d), e->vts, title, part, pgcn, pgn, e->cell);
+       e->version, ph[e->phase], domain_name(d), vts, title, part, pgcn, pgn, e->cell);
     ap(&s, ",\"time\":%lld,\"still\":%d,\"hop\":%d,\"aspect\":%d",
        (long long)dvdnav_get_current_time(e->nav), e->phase == PH_STILL ? e->still_len : -1, e->hop,
        dvdnav_get_video_aspect(e->nav));

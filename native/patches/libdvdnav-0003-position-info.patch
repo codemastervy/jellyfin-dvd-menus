@@ -1,0 +1,42 @@
+diff -ruN a/libdvdnav-7.0.0/src/dvdnav/dvdnav.h b/libdvdnav-7.0.0/src/dvdnav/dvdnav.h
+--- a/libdvdnav-7.0.0/src/dvdnav/dvdnav.h	2026-12-08 12:47:04
++++ b/libdvdnav-7.0.0/src/dvdnav/dvdnav.h	2026-12-08 12:47:04
+@@ -449,6 +449,14 @@
+                                                uint16_t sprm[24], uint16_t gprm[16]);
+ 
+ /*
++ * Where the VM is: domain (DVD_DOMAIN_* of vm.h), title set, PGC, program and cell numbers.
++ * Unlike dvdnav_current_title_program() this also works in the menu domains.
++ */
++DVDNAV_API dvdnav_status_t dvdnav_get_position_info(dvdnav_t *self, int32_t *domain,
++                                                   int32_t *vtsN, int32_t *pgcN,
++                                                   int32_t *pgN, int32_t *cellN);
++
++/*
+  * Stop playing the current position and start playback of the title
+  * from the specified timecode.
+  *
+diff -ruN a/libdvdnav-7.0.0/src/dvdnav.c b/libdvdnav-7.0.0/src/dvdnav.c
+--- a/libdvdnav-7.0.0/src/dvdnav.c	2026-12-08 12:47:04
++++ b/libdvdnav-7.0.0/src/dvdnav.c	2026-12-08 12:47:04
+@@ -525,6 +525,20 @@
+   return DVDNAV_STATUS_OK;
+ }
+ 
++dvdnav_status_t dvdnav_get_position_info(dvdnav_t *this, int32_t *domain, int32_t *vtsN,
++                                         int32_t *pgcN, int32_t *pgN, int32_t *cellN) {
++  if(!this || !this->vm || !domain || !vtsN || !pgcN || !pgN || !cellN)
++    return DVDNAV_STATUS_ERR;
++  pthread_mutex_lock(&this->vm_lock);
++  *domain = this->vm->state.domain;
++  *vtsN = this->vm->state.vtsN;
++  *pgcN = this->vm->state.pgcN;
++  *pgN = this->vm->state.pgN;
++  *cellN = this->vm->state.cellN;
++  pthread_mutex_unlock(&this->vm_lock);
++  return DVDNAV_STATUS_OK;
++}
++
+ int64_t dvdnav_get_current_time(dvdnav_t *this) {
+   int i;
+   int64_t tm=0;
