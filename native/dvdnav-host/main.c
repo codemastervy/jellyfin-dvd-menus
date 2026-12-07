@@ -142,8 +142,8 @@ static int run_trace(dvdnav_t *nav, keyscript *ks, long max_blocks) {
             break;
         case DVDNAV_SPU_STREAM_CHANGE: {
             dvdnav_spu_stream_change_event_t *e = (dvdnav_spu_stream_change_event_t *)b;
-            out("{\"ev\":\"spu\",\"wide\":%d,\"letterbox\":%d,\"panscan\":%d,\"logical\":%d}",
-                e->physical_wide, e->physical_letterbox, e->physical_pan_scan, e->logical);
+            out("{\"ev\":\"spu\",\"wide\":%d,\"letterbox\":%d,\"panscan\":%d}",
+                e->physical_wide, e->physical_letterbox, e->physical_pan_scan);
             break;
         }
         case DVDNAV_AUDIO_STREAM_CHANGE: {
@@ -195,8 +195,7 @@ static int run_trace(dvdnav_t *nav, keyscript *ks, long max_blocks) {
         }
         case DVDNAV_HIGHLIGHT: {
             dvdnav_highlight_event_t *e = (dvdnav_highlight_event_t *)b;
-            out("{\"ev\":\"hl\",\"display\":%d,\"btn\":%d,\"rect\":[%d,%d,%d,%d]}",
-                e->display, e->buttonN, e->sx, e->sy, e->ex, e->ey);
+            out("{\"ev\":\"hl\",\"display\":%d,\"btn\":%d}", e->display, e->buttonN);
             break;
         }
         case DVDNAV_HOP_CHANNEL:

@@ -22,6 +22,7 @@ while IFS='|' read -r name disc keys; do
   rc_zip=$?
   if [ $rc_ref -ne 0 ] || [ $rc_zip -ne 0 ]; then
     echo "FAIL $name: exit ref=$rc_ref zip=$rc_zip"; cat "$OUT/$name.zip.err"; fail=1
+    DVDNAV_HOST_DEBUG_SECCOMP=1 "$HOST" trace "$DISCS/$disc.full.dvdmenu" --keys "$keys" 2>&1 >/dev/null | tail -3
   elif ! cmp -s "$OUT/$name.ref.jsonl" "$OUT/$name.zip.jsonl"; then
     echo "FAIL $name: traces differ"; diff "$OUT/$name.ref.jsonl" "$OUT/$name.zip.jsonl" | head -40; fail=1
   else
@@ -43,7 +44,8 @@ for what in socket open; do
   if [ $rc -eq 159 ]; then echo "ok   sandbox kills $what (SIGSYS)"; else echo "FAIL sandbox $what: exit $rc"; cat "$OUT/selftest-$what.txt"; fail=1; fi
 done
 "$HOST" selftest "$DISCS/basic.full.dvdmenu" ok > "$OUT/selftest-ok.txt" 2>&1 \
-  && echo "ok   sandboxed open+close" || { echo "FAIL sandboxed open"; cat "$OUT/selftest-ok.txt"; fail=1; }
+  && echo "ok   sandboxed open+close" || { echo "FAIL sandboxed open"; cat "$OUT/selftest-ok.txt";
+       DVDNAV_HOST_DEBUG_SECCOMP=1 "$HOST" selftest "$DISCS/basic.full.dvdmenu" ok 2>&1 | tail -3; fail=1; }
 
 # hostile inputs must fail cleanly (exit 2, JSON error), never crash
 head -c 5000 "$DISCS/basic.full.dvdmenu" > "$OUT/trunc.dvdmenu"
