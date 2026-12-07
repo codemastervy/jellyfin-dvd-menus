@@ -3,8 +3,9 @@
 
 No commercial data: every frame, tone and button is generated here.
 Usage: python3 -I tests/testdiscs/build.py <outdir> [disc ...]
-Output per disc: <outdir>/<disc>/VIDEO_TS/... and <outdir>/<disc>.full.dvdmenu (spike sidecar:
-IFOs + every VOB, stored uncompressed).
+Output per disc: <outdir>/<disc>/VIDEO_TS/..., <outdir>/<disc>.full.dvdmenu (IFOs + every VOB) and
+<outdir>/<disc>.skel.dvdmenu (title VOBs as NAV-pack skeletons), both stored uncompressed.
+Usage as a library: skeleton_bytes()/pack_skeleton_sidecar() for the fidelity tests.
 """
 import os
 import struct
@@ -211,6 +212,44 @@ def pack_full_sidecar(video_ts: Path, out: Path):
             z.writestr(info, (video_ts / n).read_bytes())
 
 
+def is_nav_pack(sector: bytes) -> bool:
+    """NAV pack = pack header, system header, PCI (private stream 2, substream 0), DSI."""
+    return (len(sector) == 2048 and sector[0:4] == b"\x00\x00\x01\xba"
+            and sector[14:18] == b"\x00\x00\x01\xbb"
+            and sector[38:42] == b"\x00\x00\x01\xbf" and sector[44] == 0x00
+            and sector[1024:1028] == b"\x00\x00\x01\xbf" and sector[1030] == 0x01)
+
+
+def skeleton_bytes(vob: bytes) -> bytes:
+    """docs/FORMAT.md: 'DVDSKEL1', u32 version=1, u32 sectors, u32 navCount, 12 reserved bytes,
+    then navCount records of (u32 LBA, 2048-byte NAV pack). Little-endian."""
+    assert len(vob) % 2048 == 0
+    sectors = len(vob) // 2048
+    recs = []
+    for lba in range(sectors):
+        sec = vob[lba * 2048:(lba + 1) * 2048]
+        if is_nav_pack(sec):
+            recs.append(struct.pack("<I", lba) + sec)
+    head = b"DVDSKEL1" + struct.pack("<III", 1, sectors, len(recs)) + b"\x00" * 12
+    return head + b"".join(recs)
+
+
+def pack_skeleton_sidecar(video_ts: Path, out: Path):
+    """IFO/BUP + menu VOBs as-is, title VOBs (VTS_nn_k, k>=1) as skeletons."""
+    names = sorted(p.name for p in video_ts.iterdir())
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as z:
+        for n in names:
+            up = n.upper()
+            data = (video_ts / n).read_bytes()
+            if up.endswith(".VOB") and up.startswith("VTS_") and up[7] != "0":
+                name, data = "skel/" + up[:9] + "SKL", skeleton_bytes(data)
+            else:
+                name = ("vob/" if up.endswith(".VOB") else "ifo/") + up
+            info = zipfile.ZipInfo(name, date_time=(2000, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            z.writestr(info, data)
+
+
 def main():
     out = Path(sys.argv[1]).resolve()
     wanted = sys.argv[2:] or list(DISCS)
@@ -223,6 +262,7 @@ def main():
             subprocess.run(["rm", "-rf", str(disc_dir)], check=True)
         run(["dvdauthor", "-o", disc_dir, "-x", "disc.xml"], cwd=work, env={**os.environ, "VIDEO_FORMAT": "NTSC"})
         pack_full_sidecar(disc_dir / "VIDEO_TS", out / f"{name}.full.dvdmenu")
+        pack_skeleton_sidecar(disc_dir / "VIDEO_TS", out / f"{name}.skel.dvdmenu")
         print(f"built {name}: {sorted(p.name for p in (disc_dir / 'VIDEO_TS').iterdir())}")
 
 

@@ -61,19 +61,15 @@ jobs:
         with:
           name: testdiscs
           path: t/discs/
-      - name: Run spike checks inside the stock Jellyfin 12.4 image (default Docker seccomp)
+      - name: Fidelity (folder vs full sidecar vs skeleton) and sandbox, inside the stock Jellyfin 12.4 image
         run: |
           chmod +x t/dvdnav-host
-          cp tests/fidelity/spike.sh t/
-          ls -R t | head -40
+          mkdir -p t/fidelity && cp -R tests/fidelity/* t/fidelity/
           mkdir -p traces && chmod 777 traces
-          docker run --rm -v "$PWD/t:/t:ro" -v "$PWD/traces:/out" --entrypoint /bin/sh "$JELLYFIN_IMAGE" \
-            /t/spike.sh /t/dvdnav-host /t/discs /out
-      - name: Diagnose (strace of an unsandboxed run)
-        if: failure()
-        run: |
-          docker run --rm -v "$PWD/t:/t:ro" "$ALPINE_IMAGE" sh -c 'apk add --no-cache strace >/dev/null &&
-            strace -f -e trace=open,openat,stat,newfstatat,access,readlink /t/dvdnav-host trace /t/discs/basic.full.dvdmenu --no-sandbox 2>&1 >/dev/null | head -40'
+          docker run --rm -v "$PWD/t:/t:ro" -v "$PWD/traces:/out" --entrypoint /bin/sh "$JELLYFIN_IMAGE" -c '
+            /t/fidelity/compare.sh /t/dvdnav-host /t/discs /out/fidelity; a=$?
+            /t/fidelity/sandbox.sh /t/dvdnav-host /t/discs /out/sandbox; b=$?
+            exit $((a + b))'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -15,8 +15,18 @@ typedef struct {
     char     name[ZV_MAX_NAME + 1];   /* name inside the zip, e.g. "ifo/VIDEO_TS.IFO" */
     char     vname[16];               /* virtual name under VIDEO_TS/ or "" if not exposed */
     uint64_t data_off;                /* absolute offset of the stored bytes */
-    uint64_t size;
+    uint64_t size;                    /* stored size (for a skeleton: the .SKL entry size) */
+    /* skeleton title VOB (skel/VTS_nn_k.SKL): virtual size = sectors * 2048 */
+    int       skel;
+    uint32_t  sectors;
+    uint32_t  nav_count;
+    uint32_t *nav_lba;                /* sorted, strictly increasing, < sectors */
 } zv_entry;
+
+#define ZV_SKEL_MAGIC     "DVDSKEL1"
+#define ZV_SKEL_HEADER    32
+#define ZV_SKEL_RECORD    (4 + 2048)
+#define ZV_SKEL_MAX_NAVS  2000000u
 
 typedef struct {
     int       fd;
@@ -35,6 +45,13 @@ const zv_entry *zv_find_virtual(const zv_archive *z, const char *vname);
 
 /* Builds a dvd_reader_filesystem_h (opaque here to keep the header free of libdvdread). */
 void *zv_make_filesystem(zv_archive *z);
+
+/* Virtual size of an exposed entry (skeleton: sectors * 2048). */
+uint64_t zv_virtual_size(const zv_entry *e);
+/* Reads len bytes at virtual offset off of an entry (skeletons synthesize padding packs). */
+int zv_read(const zv_archive *z, const zv_entry *e, uint64_t off, void *buf, size_t len);
+/* The padding pack served for non-NAV sectors of a skeleton (exposed for tests). */
+const unsigned char *zv_padding_pack(void);
 
 /* Exposed for unit tests. */
 int zv_name_ok(const char *name);

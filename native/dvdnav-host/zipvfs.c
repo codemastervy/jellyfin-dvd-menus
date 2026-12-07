@@ -66,12 +66,49 @@ static int dvd_file_name_ok(const char *v) {
 static void map_virtual(zv_entry *e) {
     const char *base = NULL;
     e->vname[0] = 0;
+    if (strncmp(e->name, "skel/", 5) == 0) {
+        /* skel/VTS_nn_k.SKL -> VTS_nn_k.VOB, k = 1..9 (title VOBs only) */
+        const char *b = e->name + 5;
+        char v[16];
+        if (strlen(b) != 12 || strcmp(b + 9, "SKL") != 0 || b[7] == '0') return;
+        memcpy(v, b, 9);
+        strcpy(v + 9, "VOB");
+        if (!dvd_file_name_ok(v) || strncmp(v, "VTS_", 4) != 0) return;
+        strcpy(e->vname, v);
+        e->skel = 1;
+        return;
+    }
     if (strncmp(e->name, "ifo/", 4) == 0) base = e->name + 4;
     else if (strncmp(e->name, "vob/", 4) == 0) base = e->name + 4;
     if (!base || strchr(base, '/') || !dvd_file_name_ok(base)) return;
     if (strncmp(e->name, "ifo/", 4) == 0 && strcmp(base + 9, "VOB") == 0) return;
     if (strncmp(e->name, "vob/", 4) == 0 && strcmp(base + 9, "VOB") != 0) return;
     strcpy(e->vname, base);
+}
+
+static void free_entries(zv_archive *z, size_t n) {
+    for (size_t i = 0; i < n && z->entries; i++) free(z->entries[i].nav_lba);
+}
+
+static int load_skeleton(int fd, zv_entry *e, const char **err) {
+    unsigned char h[ZV_SKEL_HEADER];
+    if (e->size < ZV_SKEL_HEADER || read_full(fd, h, ZV_SKEL_HEADER, e->data_off)) { *err = "skeleton header"; return -1; }
+    if (memcmp(h, ZV_SKEL_MAGIC, 8) != 0 || rd32(h + 8) != 1) { *err = "skeleton magic/version"; return -1; }
+    e->sectors = rd32(h + 12);
+    e->nav_count = rd32(h + 16);
+    if (e->sectors == 0 || e->sectors > 524288 /* 1 GiB VOB part */ || e->nav_count > e->sectors ||
+        e->nav_count > ZV_SKEL_MAX_NAVS) { *err = "skeleton counts"; return -1; }
+    if (e->size != ZV_SKEL_HEADER + (uint64_t)e->nav_count * ZV_SKEL_RECORD) { *err = "skeleton size"; return -1; }
+    e->nav_lba = malloc((size_t)(e->nav_count ? e->nav_count : 1) * sizeof(uint32_t));
+    if (!e->nav_lba) { *err = "oom"; return -1; }
+    for (uint32_t i = 0; i < e->nav_count; i++) {
+        unsigned char l[4];
+        if (read_full(fd, l, 4, e->data_off + ZV_SKEL_HEADER + (uint64_t)i * ZV_SKEL_RECORD)) { *err = "skeleton read"; return -1; }
+        uint32_t lba = rd32(l);
+        if (lba >= e->sectors || (i > 0 && lba <= e->nav_lba[i - 1])) { *err = "skeleton order"; return -1; }
+        e->nav_lba[i] = lba;
+    }
+    return 0;
 }
 
 static int cmp_name(const void *a, const void *b) {
@@ -132,6 +169,7 @@ int zv_open_fd(zv_archive *z, int fd, const char **err) {
         e->data_off = data;
         e->size = usize;
         map_virtual(e);
+        if (e->skel && load_skeleton(fd, e, err) != 0) goto fail;
         p += 46 + (size_t)nlen + xlen + clen;
     }
     free(cd);
@@ -139,6 +177,11 @@ int zv_open_fd(zv_archive *z, int fd, const char **err) {
     qsort(z->entries, z->count, sizeof(zv_entry), cmp_name);
     for (size_t i = 1; i < z->count; i++)
         if (strcmp(z->entries[i - 1].name, z->entries[i].name) == 0) { *err = "duplicate entry"; goto fail2; }
+    for (size_t i = 0; i < z->count; i++)
+        for (size_t j = i + 1; j < z->count && z->entries[i].vname[0]; j++)
+            if (z->entries[j].vname[0] && strcasecmp(z->entries[i].vname, z->entries[j].vname) == 0) {
+                *err = "two entries for one VIDEO_TS file"; goto fail2;
+            }
     /* Overlapping data ranges would let one entry alias another. */
     {
         const zv_entry **byoff = malloc(z->count * sizeof *byoff);
@@ -160,6 +203,7 @@ int zv_open_fd(zv_archive *z, int fd, const char **err) {
 fail:
     free(cd);
 fail2:
+    free_entries(z, n_total);
     free(z->entries);
     z->entries = NULL;
     z->count = 0;
@@ -167,6 +211,7 @@ fail2:
 }
 
 void zv_close(zv_archive *z) {
+    free_entries(z, z->count);
     free(z->entries);
     z->entries = NULL;
     z->count = 0;
@@ -213,6 +258,59 @@ int zv_split_virtual(const char *path, char *vname_out, size_t cap) {
     return 2;
 }
 
+static unsigned char g_pad[2048];
+static int g_pad_ready;
+
+const unsigned char *zv_padding_pack(void) {
+    if (!g_pad_ready) {
+        /* MPEG-2 pack header (SCR 0, mux rate 0x0189C3, no stuffing) + padding stream PES */
+        static const unsigned char hdr[14] = { 0x00, 0x00, 0x01, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01,
+                                               0x01, 0x89, 0xC3, 0xF8 };
+        memcpy(g_pad, hdr, 14);
+        g_pad[14] = 0x00; g_pad[15] = 0x00; g_pad[16] = 0x01; g_pad[17] = 0xBE;
+        g_pad[18] = (2048 - 20) >> 8; g_pad[19] = (2048 - 20) & 0xFF;
+        memset(g_pad + 20, 0xFF, 2048 - 20);
+        g_pad_ready = 1;
+    }
+    return g_pad;
+}
+
+uint64_t zv_virtual_size(const zv_entry *e) {
+    return e->skel ? (uint64_t)e->sectors * 2048 : e->size;
+}
+
+static long find_nav(const zv_entry *e, uint32_t lba) {
+    long lo = 0, hi = (long)e->nav_count - 1;
+    while (lo <= hi) {
+        long mid = lo + (hi - lo) / 2;
+        if (e->nav_lba[mid] == lba) return mid;
+        if (e->nav_lba[mid] < lba) lo = mid + 1; else hi = mid - 1;
+    }
+    return -1;
+}
+
+int zv_read(const zv_archive *z, const zv_entry *e, uint64_t off, void *buf, size_t len) {
+    if (off + len > zv_virtual_size(e) || off + len < off) return -1;
+    if (!e->skel) return read_full(z->fd, buf, len, e->data_off + off);
+    unsigned char *out = buf;
+    const unsigned char *pad = zv_padding_pack();
+    while (len > 0) {
+        uint32_t lba = (uint32_t)(off / 2048);
+        size_t in = (size_t)(off % 2048);
+        size_t n = 2048 - in;
+        if (n > len) n = len;
+        long idx = find_nav(e, lba);
+        if (idx >= 0) {
+            uint64_t src = e->data_off + ZV_SKEL_HEADER + (uint64_t)idx * ZV_SKEL_RECORD + 4 + in;
+            if (read_full(z->fd, out, n, src)) return -1;
+        } else {
+            memcpy(out, pad + in, n);
+        }
+        out += n; off += n; len -= n;
+    }
+    return 0;
+}
+
 /* ---- libdvdread filesystem callbacks ---- */
 
 typedef struct { zv_archive *z; int kind; size_t idx; } zv_dir;      /* kind 0 root, 1 VIDEO_TS */
@@ -228,7 +326,7 @@ static int fs_stat(dvd_reader_filesystem_h *fs, const char *path, dvdstat_t *st)
     if (k == 2) {
         const zv_entry *e = zv_find_virtual(z, v);
         if (!e) return -1;
-        st->size = e->size;
+        st->size = zv_virtual_size(e);
         st->st_mode = DVD_S_IFREG;
         return 0;
     }
@@ -277,19 +375,21 @@ static void *fs_file_open(dvd_reader_filesystem_h *fs, const char *filename) {
 
 static ssize_t fs_file_read(void *file, char *buf, size_t size) {
     zv_file *f = file;
-    if (f->pos >= f->e->size) return 0;
-    uint64_t left = f->e->size - f->pos;
+    uint64_t vsize = zv_virtual_size(f->e);
+    if (f->pos >= vsize) return 0;
+    uint64_t left = vsize - f->pos;
     if (size > left) size = (size_t)left;
-    if (read_full(f->z->fd, buf, size, f->e->data_off + f->pos)) return -1;
+    if (zv_read(f->z, f->e, f->pos, buf, size)) return -1;
     f->pos += size;
     return (ssize_t)size;
 }
 
 static off64_t fs_file_seek(void *file, off64_t offset, int whence) {
     zv_file *f = file;
-    int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (int64_t)f->pos : (int64_t)f->e->size;
+    uint64_t vsize = zv_virtual_size(f->e);
+    int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (int64_t)f->pos : (int64_t)vsize;
     int64_t np = base + (int64_t)offset;
-    if (np < 0 || (uint64_t)np > f->e->size) return -1;
+    if (np < 0 || (uint64_t)np > vsize) return -1;
     f->pos = (uint64_t)np;
     return (off64_t)np;
 }

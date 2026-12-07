@@ -1,0 +1,40 @@
+diff -ruN b2/libdvdnav-7.0.0/src/dvdnav/dvdnav.h c/libdvdnav-7.0.0/src/dvdnav/dvdnav.h
+--- a/libdvdnav-7.0.0/src/dvdnav/dvdnav.h	2026-12-08 12:05:36
++++ b/libdvdnav-7.0.0/src/dvdnav/dvdnav.h	2026-12-08 12:05:36
+@@ -442,6 +442,13 @@
+ DVDNAV_API int64_t dvdnav_get_current_time(dvdnav_t *self);
+ 
+ /*
++ * Copies the VM registers: 24 system (SPRM) and 16 general (GPRM) parameters.
++ * For tests and state reporting; read-only.
++ */
++DVDNAV_API dvdnav_status_t dvdnav_get_registers(dvdnav_t *self,
++                                               uint16_t sprm[24], uint16_t gprm[16]);
++
++/*
+  * Stop playing the current position and start playback of the title
+  * from the specified timecode.
+  *
+diff -ruN b2/libdvdnav-7.0.0/src/dvdnav.c c/libdvdnav-7.0.0/src/dvdnav.c
+--- a/libdvdnav-7.0.0/src/dvdnav.c	2026-12-08 12:05:36
++++ b/libdvdnav-7.0.0/src/dvdnav.c	2026-12-08 12:05:36
+@@ -512,6 +512,19 @@
+   return status;
+ }
+ 
++dvdnav_status_t dvdnav_get_registers(dvdnav_t *this, uint16_t sprm[24], uint16_t gprm[16]) {
++  int i;
++  if(!this || !this->vm || !sprm || !gprm)
++    return DVDNAV_STATUS_ERR;
++  pthread_mutex_lock(&this->vm_lock);
++  for(i = 0; i < 24; i++)
++    sprm[i] = this->vm->state.registers.SPRM[i];
++  for(i = 0; i < 16; i++)
++    gprm[i] = this->vm->state.registers.GPRM[i];
++  pthread_mutex_unlock(&this->vm_lock);
++  return DVDNAV_STATUS_OK;
++}
++
+ int64_t dvdnav_get_current_time(dvdnav_t *this) {
+   int i;
+   int64_t tm=0;

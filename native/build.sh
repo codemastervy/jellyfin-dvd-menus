@@ -31,8 +31,11 @@ CFLAGS_HARD="-O2 -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2 -D_LARGEFILE
 
 cc -std=c11 $CFLAGS_HARD -Wall -Wextra -Werror -static-pie -Wl,-z,relro,-z,now \
    -I"$PREFIX/include" -o "$OUT/dvdnav-host" \
-   "$HERE"/dvdnav-host/main.c "$HERE"/dvdnav-host/zipvfs.c "$HERE"/dvdnav-host/sandbox.c \
+   "$HERE"/dvdnav-host/main.c "$HERE"/dvdnav-host/engine.c "$HERE"/dvdnav-host/zipvfs.c "$HERE"/dvdnav-host/sandbox.c \
    "$PREFIX/lib/libdvdnav.a" "$PREFIX/lib/libdvdread.a" -lpthread
+cc -std=c11 $CFLAGS_HARD -Wall -Wextra -I"$PREFIX/include" -o "$WORK/test_zipvfs" \
+   "$HERE"/tests/test_zipvfs.c "$HERE"/dvdnav-host/zipvfs.c
+"$WORK/test_zipvfs"
 strip "$OUT/dvdnav-host"
 "$OUT/dvdnav-host" --version
 sha256sum "$OUT/dvdnav-host" > "$OUT/dvdnav-host.sha256"

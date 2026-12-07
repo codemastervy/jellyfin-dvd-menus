@@ -1,0 +1,7 @@
+INIT menu=de audio=de sub=de region=2
+RUN
+ADVANCE 999999999
+STILLDONE
+KEY enter
+ADVANCE 100
+STATE
