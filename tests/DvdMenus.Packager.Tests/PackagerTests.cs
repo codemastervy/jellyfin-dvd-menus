@@ -104,6 +104,17 @@ public class DiscTests
     }
 
     [Fact]
+    public void One_chapter_title_without_chapter_marks_passes()
+    {
+        var one = new[] { new ManifestChapter(1, 1, 1, 0) };
+        var mkv = new ProbeResult(Array.Empty<ProbeStream>(), Array.Empty<ProbeChapter>(), 360000);
+        Assert.Empty(TitleMapper.Verify(one, mkv, 360000, false));
+        var two = new[] { new ManifestChapter(1, 1, 1, 0), new ManifestChapter(2, 1, 2, 180000) };
+        Assert.Single(TitleMapper.Verify(two, mkv, 360000, false));
+        Assert.Single(TitleMapper.Verify(one, mkv with { Duration90k = 540000 }, 360000, false));
+    }
+
+    [Fact]
     public void Stream_map_uses_dvd_stream_ids()
     {
         var b = Env.Basic();

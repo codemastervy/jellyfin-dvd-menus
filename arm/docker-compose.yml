@@ -1,0 +1,51 @@
+# ARM with DVD menus + dvd-packager. Replaces the plain ARM container of your ARM setup.
+# Copy next to your other compose files, adjust the paths in .env (see arm/README.md), then:
+#   docker compose pull && docker compose up -d
+# Updates: CI publishes new images only after every test passed; this server only pulls.
+services:
+  arm:
+    image: ghcr.io/codemastervy/arm-dvdmenus:latest
+    container_name: arm
+    restart: unless-stopped
+    privileged: true            # ARM mounts discs inside the container (as in ARM's own docs)
+    ports:
+      - "8086:8080"
+    devices:
+      - /dev/sr0:/dev/sr0
+      - /dev/dri:/dev/dri       # QSV for HandBrake (Blu-ray, and DVDs when DVD_MENUS=0)
+    environment:
+      ARM_UID: ${ARM_UID:-1000}
+      ARM_GID: ${ARM_GID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+      DVD_MENUS: ${DVD_MENUS:-1}    # 0 = stock ARM for DVDs (MakeMKV + HandBrake MKV)
+      DVD_MENUS_RETRIES: "3"
+    volumes:
+      - ${ARM_HOME}:/home/arm
+      - ${ARM_MUSIC}:/home/arm/music
+      - ${ARM_LOGS}:/home/arm/logs
+      - ${ARM_MEDIA}:/home/arm/media
+      - ${ARM_CONFIG}:/etc/arm/config
+
+  dvd-packager:
+    image: ghcr.io/codemastervy/dvd-packager:latest
+    container_name: dvd-packager
+    restart: unless-stopped
+    user: "${ARM_UID:-1000}:${MEDIA_GID:-1000}"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    devices:
+      - /dev/dri:/dev/dri       # only used with --hevc
+    group_add: ["${RENDER_GID:-109}"]
+    environment:
+      JELLYFIN_URL: ${JELLYFIN_URL:-}           # e.g. http://jellyfin:8096 ; empty = Jellyfin's own scan finds the movie
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+    command: ["watch", "/inbox", "--library", "/movies"]
+    volumes:
+      # ARM's RAW_PATH (default /home/arm/media/raw) + dvdmenus-inbox
+      - ${ARM_MEDIA}/raw/dvdmenus-inbox:/inbox
+      - ${ARM_MEDIA}/raw/dvdmenus-done:/dvdmenus-done
+      - ${ARM_MEDIA}/raw/dvdmenus-failed:/dvdmenus-failed
+      - ${MOVIES}:/movies
+      - ${PACKAGER_WORK}:/work

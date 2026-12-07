@@ -60,6 +60,8 @@ public static class TitleMapper
     {
         var tol = (pal ? 3600L : 3003L) * 3 / 2; // 1.5 frames
         var problems = new List<string>();
+        // a one-chapter title gets no chapter marks in the MKV (FFmpeg writes none): nothing to check
+        if (expected.Count == 1 && mkv.Chapters.Count == 0 && expected[0].MkvTime == 0) expected = Array.Empty<ManifestChapter>();
         if (mkv.Chapters.Count != expected.Count)
             problems.Add($"MKV has {mkv.Chapters.Count} chapters, the disc has {expected.Count}");
         for (var i = 0; i < Math.Min(expected.Count, mkv.Chapters.Count); i++)

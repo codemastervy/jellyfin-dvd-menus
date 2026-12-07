@@ -9,8 +9,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   ALPINE_IMAGE: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+  ARM_IMAGE: automaticrippingmachine/automatic-ripping-machine:2.25.0@sha256:a9486606e7129e932c64960e814b9092f4e7e78e3ea3c8bae2067e2f927306ad
   JELLYFIN_IMAGE: jellyfin/jellyfin:12.4.20261026-211555@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
 
 jobs:
@@ -141,6 +146,20 @@ jobs:
           grep -q "already packaged" second.log
           test -z "$(ls -A work)"
           unzip -l "movies/Test Disc (2026)/Test Disc (2026).dvdmenu" | tail -30
+      - name: Watch mode takes an ARM-style hand-off (dvdbackup -M output + job.json renamed into the inbox)
+        run: |
+          sudo apt-get install -y -qq dvdbackup >/dev/null
+          mkdir -p arm/inbox/.partial-1 arm/dvdmenus-done arm/dvdmenus-failed movies2 work2
+          dvdbackup -M -r a -i discs/basic.iso -o arm/inbox/.partial-1 -n DISC
+          echo '{"title": "Hand Off", "year": "2026"}' > arm/inbox/.partial-1/DISC/job.json
+          mv arm/inbox/.partial-1/DISC "arm/inbox/Hand Off (2026)-1" && rmdir arm/inbox/.partial-1
+          sudo chmod -R a+rwX arm movies2 work2
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+            -v "$PWD/arm/inbox:/inbox" -v "$PWD/arm/dvdmenus-done:/dvdmenus-done" -v "$PWD/arm/dvdmenus-failed:/dvdmenus-failed" \
+            -v "$PWD/movies2:/movies" -v "$PWD/work2:/work" dvd-packager:ci watch /inbox --library /movies --once
+          find movies2 arm -maxdepth 3 | sort
+          test -f "movies2/Hand Off (2026)/Hand Off (2026).dvdmenu"
+          test -d "arm/dvdmenus-done/Hand Off (2026)-1"
       - name: The MKVs play without the plugin (ffprobe from the stock Jellyfin image)
         run: |
           docker run --rm -v "$PWD/movies:/m:ro" --entrypoint /usr/lib/jellyfin-ffmpeg/ffprobe "$JELLYFIN_IMAGE" \
@@ -234,3 +253,65 @@ jobs:
             tests/web-tests/e2e-results.json
             tests/web-tests/test-results/
             reference/
+
+  arm-image:
+    name: arm-dvdmenus (patch, dvdbackup, stock switch)
+    needs: [build-host, testdiscs]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: testdiscs
+          path: discs/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dvdnav-host-linux-x64
+          path: host/
+      - name: Unit tests of the ARM module (real dvdauthor disc, real libdvdnav check)
+        env:
+          DVDMENUS_TESTDISCS: ${{ github.workspace }}/discs
+          DVDNAV_HOST: ${{ github.workspace }}/host/dvdnav-host
+        run: chmod +x host/dvdnav-host && python3 -I arm/tests/test_arm_dvdmenus.py
+      - name: The hook applies to the pinned ARM exactly, and fails loudly on a changed ARM
+        run: |
+          id=$(docker create "$ARM_IMAGE")
+          mkdir -p pristine/arm/ripper
+          docker cp "$id:/opt/arm/arm/ripper/main.py" pristine/arm/ripper/main.py
+          docker cp "$id:/opt/arm/VERSION" pristine/VERSION
+          docker rm "$id" >/dev/null
+          cp -R pristine changed
+          arm/patch/apply.sh "$PWD/pristine"
+          sed -i 's/if job.disctype in \["dvd", "bluray"\]:/if job.disctype in ("dvd", "bluray"):/' changed/arm/ripper/main.py
+          if arm/patch/apply.sh "$PWD/changed" 2>err.txt; then echo "apply.sh accepted a changed ARM" >&2; exit 1; fi
+          cat err.txt
+          grep -q "PATCH DOES NOT APPLY" err.txt
+          test ! -e changed/arm/ripper/arm_dvdmenus.py   # nothing half-applied
+      - name: Build arm-dvdmenus
+        run: docker build -f arm/Dockerfile --build-arg ARM_IMAGE="$ARM_IMAGE" --build-arg ALPINE_IMAGE="$ALPINE_IMAGE" -t arm-dvdmenus:ci .
+      - name: In the image - dvdbackup -M of a dvdauthor ISO, checked and handed over; DVD_MENUS=0 is stock ARM
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq genisoimage >/dev/null
+          genisoimage -quiet -dvd-video -V BASIC -o discs/basic.iso discs/basic
+          mkdir -p out && chmod 777 out
+          docker run --rm --entrypoint python3 -v "$PWD/discs:/in:ro" -v "$PWD/out:/out" arm-dvdmenus:ci -I -c '
+          import importlib.util, os, subprocess
+          spec = importlib.util.spec_from_file_location("m", "/opt/arm/arm/ripper/arm_dvdmenus.py")
+          m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+          assert m.enabled()
+          p = m.backup_disc("/in/basic.iso", "/out/raw/dvdmenus-inbox", "Test Disc (2026)-1", {"title": "Test Disc", "year": "2026"}, wait=0)
+          print("handed over:", p, sorted(os.listdir(os.path.join(p, "VIDEO_TS"))))
+          os.environ["DVD_MENUS"] = "0"; assert not m.enabled(); print("DVD_MENUS=0 -> stock ARM")
+          '
+          test -f "out/raw/dvdmenus-inbox/Test Disc (2026)-1/VIDEO_TS/VTS_01_1.VOB"
+          test -z "$(ls -A out/raw/dvdmenus-inbox | grep '^\.' || true)"
+          docker run --rm --entrypoint grep arm-dvdmenus:ci -c "arm_dvdmenus" /opt/arm/arm/ripper/main.py
+          docker run --rm --entrypoint sh arm-dvdmenus:ci -c 'cd /opt/arm && python3 -c "import ast; ast.parse(open(\"arm/ripper/main.py\").read())" && echo main.py parses'
+      - name: Does makemkvcon backup --decrypt work on a DVD? (recorded, not required)
+        continue-on-error: true
+        run: |
+          mkdir -p mk && chmod 777 mk
+          timeout 600 docker run --rm --entrypoint makemkvcon -v "$PWD/discs:/in:ro" -v "$PWD/mk:/mk" arm-dvdmenus:ci \
+            -r backup --decrypt iso:/in/basic.iso /mk/backup 2>&1 | tail -20 | tee makemkv.txt || true
+          if [ -d mk/backup/VIDEO_TS ] || find mk -name "*.VOB" | grep -q .; then r="produced a VIDEO_TS backup"; else r="did NOT produce a DVD backup"; fi
+          echo "makemkvcon backup on a DVD ISO: $r" | tee -a "$GITHUB_STEP_SUMMARY"
