@@ -9,7 +9,7 @@ PREFIX="$WORK/prefix"
 mkdir -p "$OUT" "$PREFIX"
 
 grep -v '^#' "$HERE/versions.lock" | while read -r name version url sha; do
-  [ -n "$name" ] || continue
+  case "$name" in libdvd*) ;; *) continue ;; esac
   file="$WORK/$(basename "$url")"
   curl -fsSL --proto '=https' -o "$file" "$url"
   echo "$sha  $file" | sha256sum -c -

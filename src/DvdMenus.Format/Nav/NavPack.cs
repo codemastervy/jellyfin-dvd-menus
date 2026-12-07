@@ -25,6 +25,27 @@ public sealed class Highlight
     public uint[,] Colors { get; init; } = new uint[3, 2];
     /// <summary>Raw btnit entries 0..ButtonCount-1 (with button groups, entries are laid out per group as on the disc).</summary>
     public IReadOnlyList<Button> Buttons { get; init; } = Array.Empty<Button>();
+    /// <summary>All 36 btnit entries, for discs with button groups.</summary>
+    public IReadOnlyList<Button> AllButtons { get; init; } = Array.Empty<Button>();
+
+    /// <summary>
+    /// Buttons for a display mode ("normal", "wide", "letterbox", "panscan"). With one group, all buttons. With 2 or 3
+    /// groups (36/18/12 entries each), the first group whose display type matches (0 = 4:3, bit 0 wide, bit 1
+    /// letterbox, bit 2 pan-scan), else group 1.
+    /// </summary>
+    public IReadOnlyList<Button> ButtonsFor(string mode)
+    {
+        if (GroupCount <= 1 || AllButtons.Count < 36) return Buttons;
+        var per = 36 / GroupCount;
+        var g = 0;
+        for (var i = 0; i < GroupCount; i++)
+        {
+            var t = GroupDisplayTypes[i];
+            var ok = mode switch { "wide" => (t & 1) != 0, "letterbox" => (t & 2) != 0, "panscan" => (t & 4) != 0, _ => t == 0 };
+            if (ok) { g = i; break; }
+        }
+        return AllButtons.Skip(g * per).Take(Math.Min(ButtonCount, per)).ToList();
+    }
 }
 
 public sealed class Pci
@@ -70,7 +91,7 @@ public readonly record struct NavPack(Pci Pci, Dsi Dsi)
         var buttons = new List<Button>();
         var h = p[96..];
         var count = Math.Min(h[17] & 0x3F, 36);
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < 36; i++)
         {
             var b = h.Slice(46 + i * 18, 18);
             ulong v = 0;
@@ -96,7 +117,8 @@ public readonly record struct NavPack(Pci Pci, Dsi Dsi)
             ForcedSelect = h[20] & 0x3F,
             ForcedActivate = h[21] & 0x3F,
             Colors = colors,
-            Buttons = buttons,
+            Buttons = buttons.Take(count).ToList(),
+            AllButtons = buttons,
         };
         var pci = new Pci
         {

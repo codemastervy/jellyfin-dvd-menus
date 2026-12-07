@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+out/
+discs/
+traces/
+node_modules/
+.git/
+*.dvdmenu

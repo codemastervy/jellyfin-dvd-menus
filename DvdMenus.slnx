@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/DvdMenus.Format/DvdMenus.Format.csproj" />
+    <Project Path="src/DvdMenus.Packager/DvdMenus.Packager.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DvdMenus.Format.Tests/DvdMenus.Format.Tests.csproj" />
+    <Project Path="tests/DvdMenus.Packager.Tests/DvdMenus.Packager.Tests.csproj" />
   </Folder>
 </Solution>
