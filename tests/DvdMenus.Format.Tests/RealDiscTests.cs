@@ -1,6 +1,7 @@
 using DvdMenus.Format.Ifo;
 using DvdMenus.Format.Mpeg;
 using DvdMenus.Format.Nav;
+using DvdMenus.Format.Sidecar;
 using DvdMenus.Format.Spu;
 using Xunit;
 
@@ -14,7 +15,8 @@ public class RealDiscTests
         var root = Synthetic.TestDiscs;
         if (root is null) return null;
         var p = Path.Combine(root, name, "VIDEO_TS");
-        return Directory.Exists(p) ? p : null;
+        // when the variable is set the disc must exist, so CI cannot silently skip
+        return Directory.Exists(p) ? p : throw new DirectoryNotFoundException(p);
     }
 
     [Fact]
@@ -88,5 +90,18 @@ public class RealDiscTests
         Assert.NotNull(spu);
         Assert.True(spu!.Width > 0 && spu.Height > 0);
         Assert.Contains(spu.Pixels, p => p != 0);
+    }
+
+    [Fact]
+    public void Csharp_skeleton_matches_the_reference_sidecar_from_build_py()
+    {
+        var d = Disc("basic");
+        if (d is null) return;
+        var vob = Path.Combine(d, "VTS_01_1.VOB");
+        using var f = File.OpenRead(vob);
+        var mine = Skeleton.Build(f, f.Length);
+        using var z = SidecarArchive.Open(Path.Combine(Synthetic.TestDiscs!, "basic.skel.dvdmenu"));
+        Assert.Equal(z.ReadAll("skel/VTS_01_1.SKL"), mine);
+        foreach (var e in z.Entries) Assert.True(z.Verify(e.Name), e.Name);
     }
 }

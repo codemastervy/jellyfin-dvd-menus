@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DvdMenus.Format/DvdMenus.Format.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DvdMenus.Format.Tests/DvdMenus.Format.Tests.csproj" />
+  </Folder>
+</Solution>

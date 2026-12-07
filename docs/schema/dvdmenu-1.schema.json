@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codemastervy.github.io/jellyfin-dvd-menus/schema/dvdmenu-1.schema.json",
+  "title": ".dvdmenu manifest, format version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "packager", "discId", "standard", "frameWidth", "frameHeight", "menuLanguages", "titles", "clips", "overlays"],
+  "$defs": {
+    "ticks": { "type": "integer", "minimum": 0, "maximum": 7776000000, "description": "90 kHz ticks" },
+    "lang": { "type": "string", "pattern": "^([a-z]{2})?$" },
+    "entry": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", "description": "name of a stored entry in the same zip; no '..'" },
+    "stream": {
+      "type": "object", "additionalProperties": false,
+      "required": ["dvdStream", "lang", "mkvOrder"],
+      "properties": {
+        "dvdStream": { "type": "integer", "minimum": 0, "maximum": 31 },
+        "lang": { "$ref": "#/$defs/lang" },
+        "mkvOrder": { "type": "integer", "minimum": 0, "maximum": 127, "description": "position among the MKV's streams of this type, from 0" },
+        "forced": { "type": "boolean" }
+      }
+    }
+  },
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "packager": { "type": "string", "maxLength": 32 },
+    "discId": { "type": "string", "pattern": "^[0-9a-f]{1,64}$", "description": "sha256 of the IFO files in name order" },
+    "discTitle": { "type": "string", "maxLength": 200 },
+    "standard": { "enum": ["NTSC", "PAL"] },
+    "frameWidth": { "enum": [720, 704, 352] },
+    "frameHeight": { "enum": [480, 576] },
+    "menuLanguages": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/lang" } },
+    "titles": {
+      "type": "array", "maxItems": 99,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["ttn", "vts", "vtsTtn", "file", "kind", "duration", "chapters", "cells", "audio", "subpictures"],
+        "properties": {
+          "ttn": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "vts": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "vtsTtn": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "file": { "type": "string", "maxLength": 200, "pattern": "^(extras/)?[^/\\\\:*?\"<>|]+\\.mkv$", "description": "relative to the folder of the .dvdmenu" },
+          "kind": { "enum": ["main", "extra", "warning"] },
+          "duration": { "$ref": "#/$defs/ticks" },
+          "chapters": {
+            "type": "array", "maxItems": 999,
+            "items": { "type": "object", "additionalProperties": false, "required": ["ptt", "pgcn", "pgn", "mkvTime"],
+              "properties": { "ptt": { "type": "integer", "minimum": 1, "maximum": 999 }, "pgcn": { "type": "integer", "minimum": 1, "maximum": 999 },
+                              "pgn": { "type": "integer", "minimum": 1, "maximum": 255 }, "mkvTime": { "$ref": "#/$defs/ticks" } } }
+          },
+          "cells": {
+            "type": "array", "maxItems": 4080,
+            "items": { "type": "object", "additionalProperties": false, "required": ["pgcn", "cell", "dvdStart", "dvdDuration", "mkvStart"],
+              "properties": { "pgcn": { "type": "integer", "minimum": 1, "maximum": 999 }, "cell": { "type": "integer", "minimum": 1, "maximum": 255 },
+                              "dvdStart": { "$ref": "#/$defs/ticks" }, "dvdDuration": { "$ref": "#/$defs/ticks" }, "mkvStart": { "$ref": "#/$defs/ticks" } } }
+          },
+          "audio": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/stream" } },
+          "subpictures": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/stream" } }
+        }
+      }
+    },
+    "clips": {
+      "type": "array", "maxItems": 5000,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "domain", "vts", "lang", "pgcn", "h264", "duration", "stillTime", "loop", "cells", "aspect"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "domain": { "enum": ["vmgm", "vtsm"] },
+          "vts": { "type": "integer", "minimum": 0, "maximum": 99 },
+          "lang": { "$ref": "#/$defs/lang" },
+          "pgcn": { "type": "integer", "minimum": 1, "maximum": 999 },
+          "h264": { "$ref": "#/$defs/entry" },
+          "mpeg2": { "$ref": "#/$defs/entry" },
+          "duration": { "$ref": "#/$defs/ticks" },
+          "stillTime": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "loop": { "type": "boolean" },
+          "aspect": { "enum": ["4:3", "16:9"] },
+          "cells": {
+            "type": "array", "maxItems": 255,
+            "items": { "type": "object", "additionalProperties": false, "required": ["cell", "start", "end", "still"],
+              "properties": { "cell": { "type": "integer", "minimum": 1, "maximum": 255 }, "start": { "$ref": "#/$defs/ticks" },
+                              "end": { "$ref": "#/$defs/ticks" }, "still": { "type": "integer", "minimum": 0, "maximum": 255 } } }
+          }
+        }
+      }
+    },
+    "overlays": {
+      "type": "array", "maxItems": 50000,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["clip", "cell", "hliStart", "mode", "buttons"],
+        "properties": {
+          "clip": { "type": "string" },
+          "cell": { "type": "integer", "minimum": 1, "maximum": 255 },
+          "hliStart": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+          "mode": { "enum": ["normal", "wide", "letterbox", "panscan"] },
+          "base": { "$ref": "#/$defs/entry" },
+          "buttons": {
+            "type": "array", "maxItems": 36,
+            "items": { "type": "object", "additionalProperties": false, "required": ["n", "x0", "y0", "x1", "y1"],
+              "properties": { "n": { "type": "integer", "minimum": 1, "maximum": 36 },
+                              "x0": { "type": "integer", "minimum": 0, "maximum": 1023 }, "y0": { "type": "integer", "minimum": 0, "maximum": 1023 },
+                              "x1": { "type": "integer", "minimum": 0, "maximum": 1023 }, "y1": { "type": "integer", "minimum": 0, "maximum": 1023 },
+                              "select": { "$ref": "#/$defs/entry" }, "action": { "$ref": "#/$defs/entry" } } }
+          }
+        }
+      }
+    }
+  }
+}
