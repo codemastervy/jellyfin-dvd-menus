@@ -202,6 +202,14 @@ public sealed class DvdMenusController : ControllerBase
                 return await s.EndedAsync(i).ConfigureAwait(false);
             case "stopped" when req.ItemId is Guid i && req.PositionTicks is long p:
                 return await s.StoppedAsync(i, p).ConfigureAwait(false);
+            case "menu" when req.ItemId is Guid i && req.PositionTicks is long p:
+            {
+                // Menu pressed during the movie: disc menu with a resume point, then stop the client's player
+                var wasPlaying = s.Current.Mode == "play";
+                var st = await s.StoppedAsync(i, p).ConfigureAwait(false);
+                if (wasPlaying && s.Options.Client != "tv") await _bridge.StopAsync(s).ConfigureAwait(false);
+                return st;
+            }
             default:
                 return BadRequest();
         }

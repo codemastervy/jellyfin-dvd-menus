@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later — DVD Menus web player */
+.dvdm-root { position: fixed; inset: 0; z-index: 100000; background: #000; display: flex; align-items: center; justify-content: center; outline: none; }
+.dvdm-root.dvdm-hidden { display: none; }
+.dvdm-stage { position: relative; overflow: hidden; background: #000; }
+.dvdm-video, .dvdm-layer, .dvdm-buttons { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dvdm-video { object-fit: fill; }
+.dvdm-layer { pointer-events: none; image-rendering: auto; }
+.dvdm-btn { position: absolute; cursor: pointer; }
+.dvdm-btn img { position: absolute; inset: 0; width: 100%; height: 100%; display: none; pointer-events: none; }
+.dvdm-btn.dvdm-on .dvdm-sel { display: block; }
+.dvdm-btn.dvdm-active .dvdm-sel { display: none; }
+.dvdm-btn.dvdm-active .dvdm-act { display: block; }
+.dvdm-bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; gap: .5em; justify-content: center; padding: 1em;
+  background: linear-gradient(transparent, rgba(0,0,0,.75)); opacity: 0; transition: opacity .2s; }
+.dvdm-root:hover .dvdm-bar, .dvdm-bar:focus-within { opacity: 1; }
+@media (hover: none) { .dvdm-bar { opacity: .85; } }
+.dvdm-barbtn { font: inherit; color: #fff; background: rgba(255,255,255,.12); border: 0; border-radius: .3em; padding: .45em .9em; cursor: pointer; }
+.dvdm-barbtn:hover, .dvdm-barbtn:focus-visible { background: rgba(255,255,255,.25); }
+.dvdm-msg { position: absolute; top: 45%; left: 0; right: 0; text-align: center; color: #fff; font-size: 1.1em; display: none; text-shadow: 0 1px 3px #000; }
+.dvdm-msg.dvdm-show { display: block; }

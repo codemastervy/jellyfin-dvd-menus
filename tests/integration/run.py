@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Integration test: the plugin inside stock Jellyfin 12.4 (docker compose, see .github/workflows/ci.yml).
+
+Media: media/movies/Test Disc (2026)/ from dvd-packager (MKV + .dvdmenu + extras) and media/movies/Broken Disc (2026)/
+(the same MKV with a hostile .dvdmenu). Checks:
+  - every endpoint needs a Jellyfin session; another user who can't see the movie gets 404 everywhere
+  - the helper runs in the stock container (a session opens), menus, play hand-off, end of title -> back to the menu
+  - assets: only manifest-listed entries, HTTP ranges, ETag; no path tricks
+  - a killed helper ends only its session: Jellyfin keeps answering, the MKV still streams
+  - a hostile sidecar is ignored (no menu), its MKV plays normally
+  - normal playback is unchanged: PlaybackInfo and the first MiB of the static stream are identical with the plugin on and off
+Writes state.json for the Playwright test.
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("JF", "http://127.0.0.1:8096")
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLUGIN_ID = "5b8f0d7e-2a41-4c39-9d0e-7c1f3e6a9b24"
+USER, PASSWORD = "ci", "ci-password"
+OTHER, OTHER_PASSWORD = "other", "other-password"
+failures = []
+
+
+def auth_header(device, token=None, client="CI"):
+    h = f'MediaBrowser Client="{client}", Device="CI", DeviceId="{device}", Version="12.4.0"'
+    return h + (f', Token="{token}"' if token else "")
+
+
+def request(method, path, body=None, device="ci-api", token=None, headers=None, auth=True):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method)
+    if auth:
+        req.add_header("Authorization", auth_header(device, token))
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+def call(method, path, body=None, **kw):
+    status, _, raw = request(method, path, body, **kw)
+    if status >= 400:
+        raise RuntimeError(f"{method} {path} -> {status} {raw[:300]!r}")
+    return json.loads(raw) if raw else None
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail and not ok else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def wait_up():
+    for _ in range(150):
+        try:
+            urllib.request.urlopen(BASE + "/System/Info/Public", timeout=3).read()
+            break
+        except Exception:
+            time.sleep(2)
+    else:
+        sys.exit("Jellyfin did not start")
+    for _ in range(90):
+        s, _, _ = request("GET", "/Startup/Configuration")
+        if s != 503:
+            return
+        time.sleep(2)
+
+
+def setup():
+    call("POST", "/Startup/Configuration", {"UICulture": "en-US", "MetadataCountryCode": "NZ", "PreferredMetadataLanguage": "en"})
+    call("GET", "/Startup/User")
+    call("POST", "/Startup/User", {"Name": USER, "Password": PASSWORD})
+    call("POST", "/Startup/Complete")
+
+
+def login(user, password, device):
+    r = call("POST", "/Users/AuthenticateByName", {"Username": user, "Pw": password}, device=device)
+    return r["AccessToken"], r["User"]["Id"]
+
+
+def plugin_config(token, **changes):
+    c = call("GET", f"/Plugins/{PLUGIN_ID}/Configuration", token=token)
+    c.update(changes)
+    call("POST", f"/Plugins/{PLUGIN_ID}/Configuration", c, token=token)
+    return c
+
+
+def kill_helpers():
+    script = 'for p in /proc/[0-9]*; do if tr "\\0" " " < $p/cmdline 2>/dev/null | grep -q "dvdnav-host serve"; then kill -9 ${p#/proc/} && echo killed; fi; done'
+    out = subprocess.run(["docker", "compose", "exec", "-T", "jellyfin", "sh", "-c", script], cwd=HERE, capture_output=True, text=True)
+    return out.stdout.count("killed")
+
+
+def main():
+    wait_up()
+    setup()
+    token, uid = login(USER, PASSWORD, "ci-api")
+    tv_token, _ = login(USER, PASSWORD, "ci-tv")
+
+    # library
+    call("POST", "/Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=false",
+         {"LibraryOptions": {"PathInfos": [{"Path": "/media/movies"}], "EnableRealtimeMonitor": False}}, token=token)
+    call("POST", "/Library/Refresh", token=token)
+    movie = broken = extra = None
+    for _ in range(120):
+        items = call("GET", f"/Items?userId={uid}&recursive=true&includeItemTypes=Movie&fields=Path", token=token)["Items"]
+        movie = next((i for i in items if i.get("Path", "").endswith("Test Disc (2026).mkv")), None)
+        broken = next((i for i in items if i.get("Path", "").endswith("Broken Disc (2026).mkv")), None)
+        if movie and broken:
+            break
+        time.sleep(2)
+    check("library scan found both movies", bool(movie and broken))
+    if not (movie and broken):
+        return
+    mid = movie["Id"]
+    extras = call("GET", f"/Items/{mid}/SpecialFeatures?userId={uid}", token=token) or []
+    extra = next((e for e in extras if "Disc title 02" in (e.get("Name") or "") or "Disc title 02" in (e.get("Path") or "")), None)
+    check("the extra is a special feature of the movie", extra is not None, json.dumps(extras)[:300])
+
+    # normal playback, plugin on (baseline taken with the plugin on, compared again with it off at the end)
+    def playback_fingerprint(item_id):
+        info = call("POST", f"/Items/{item_id}/PlaybackInfo?userId={uid}", {"UserId": uid, "MaxStreamingBitrate": 120000000}, token=token)
+        srcs = [{k: v for k, v in s.items() if k not in ("TranscodingUrl", "LiveStreamId")} for s in info["MediaSources"]]
+        status, _, raw = request("GET", f"/Videos/{item_id}/stream.mkv?static=true&api_key={token}", headers={"Range": "bytes=0-1048575"}, auth=False)
+        return json.dumps(srcs, sort_keys=True), status, hashlib.sha256(raw).hexdigest()
+
+    on_print = playback_fingerprint(mid)
+    check("the MKV streams (plugin on)", on_print[1] in (200, 206), str(on_print[1]))
+
+    # web injection
+    _, _, html = request("GET", "/web/index.html", auth=False)
+    injected = b"/DvdMenus/web/dvdmenus.js" in html
+    check("jellyfin-web loads the disc menu script (File Transformation)", injected)
+    s, h, js = request("GET", "/DvdMenus/web/dvdmenus.js", auth=False)
+    check("the script is served without login", s == 200 and b"DvdMenus" in js and "javascript" in h.get("Content-Type", ""))
+
+    # auth
+    for method, path in [("GET", f"/DvdMenus/Items/{mid}"), ("POST", "/DvdMenus/Sessions"), ("GET", "/DvdMenus/Discs"),
+                         ("GET", f"/DvdMenus/Assets/{mid}/manifest.json"), ("GET", "/DvdMenus/UserSettings")]:
+        s, _, _ = request(method, path, {"ItemId": mid} if method == "POST" else None, auth=False)
+        check(f"{method} {path.split('/')[2]} needs a session", s == 401, str(s))
+
+    info = call("GET", f"/DvdMenus/Items/{mid}", token=token)
+    check("the movie has a disc menu", info["HasMenu"] is True, json.dumps(info))
+    binfo = call("GET", f"/DvdMenus/Items/{broken['Id']}", token=token)
+    check("the hostile sidecar is ignored", binfo["HasMenu"] is False, json.dumps(binfo))
+    discs = call("GET", "/DvdMenus/Discs", token=token)
+    check("admin page lists the good disc as OK", any(d["Ok"] and d["Name"].startswith("Test Disc") for d in discs["Discs"]), json.dumps(discs)[:400])
+    check("admin page shows why the hostile disc was rejected", any(not d["Ok"] and d["Error"] for d in discs["Discs"]), json.dumps(discs)[:400])
+    check("helper is available and sandboxed", discs["Helper"].startswith("ready") and discs["Sandbox"], f'{discs["Helper"]} {discs["Sandbox"]}')
+    print("helper:", discs["Helper"], "| web:", discs["WebInjection"])
+
+    # a user who can't see the movie
+    call("POST", "/Users/New", {"Name": OTHER, "Password": OTHER_PASSWORD}, token=token)
+    other = call("GET", "/Users", token=token)
+    oid = next(u["Id"] for u in other if u["Name"] == OTHER)
+    pol = call("GET", f"/Users/{oid}", token=token)["Policy"]
+    pol.update({"EnableAllFolders": False, "EnabledFolders": []})
+    call("POST", f"/Users/{oid}/Policy", pol, token=token)
+    otoken, _ = login(OTHER, OTHER_PASSWORD, "ci-other")
+
+    # sessions (TV client: the app plays the title itself, so no Jellyfin remote control is needed)
+    st = call("POST", "/DvdMenus/Sessions", {"ItemId": mid, "Client": "tv", "MenuLang": "en"}, token=tv_token, device="ci-tv")
+    sid = st["SessionId"]
+    check("a disc session opens (helper runs in the stock 12.4 container)", st["Mode"] == "menu", json.dumps(st)[:400])
+
+    for method, path, body in [("GET", f"/DvdMenus/Items/{mid}", None), ("POST", "/DvdMenus/Sessions", {"ItemId": mid, "Client": "tv"}),
+                               ("GET", f"/DvdMenus/Sessions/{sid}", None), ("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Key": "down"}),
+                               ("GET", f"/DvdMenus/Assets/{mid}/manifest.json", None)]:
+        s, _, _ = request(method, path, body, token=otoken, device="ci-other")
+        check(f"other user: {method} {path.split('/')[2]} is 404", s == 404, str(s))
+    s, _, _ = request("GET", f"/DvdMenus/Sessions/{sid}", token=token, device="ci-api")
+    check("a session is bound to its device", s == 404, str(s))
+    s, _, _ = request("GET", "/DvdMenus/Discs", token=otoken, device="ci-other")
+    check("admin endpoint needs an administrator", s == 403, str(s))
+
+    def wait_state(pred, since=-1, tries=20):
+        nonlocal st
+        for _ in range(tries):
+            st = call("GET", f"/DvdMenus/Sessions/{sid}?since={since}&wait=2", token=tv_token, device="ci-tv")
+            if pred(st):
+                return True
+            since = st["Version"]
+        return False
+
+    # the warning clip, then the root menu
+    m = st["Menu"]
+    while st["Mode"] == "menu" and not st["Menu"]["Buttons"]:
+        m = st["Menu"]
+        if m["Still"] >= 0:
+            st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"StillDone": True}, token=tv_token, device="ci-tv")
+        else:
+            st = call("POST", f"/DvdMenus/Sessions/{sid}/Sync", {"Event": "tick", "ClipTime": m["NextSync"] or m["ClipDuration"]}, token=tv_token, device="ci-tv")
+    m = st["Menu"]
+    check("root menu with 4 buttons and highlights", len(m["Buttons"]) == 4 and all(b["Select"] for b in m["Buttons"]), json.dumps(m)[:500])
+
+    # assets
+    clip = m["H264"]
+    s, h, body = request("GET", "/" + clip, token=tv_token, device="ci-tv", headers={"Range": "bytes=0-99"})
+    check("menu clip: range request -> 206 with 100 bytes", s == 206 and len(body) == 100 and body[4:8] == b"ftyp", f"{s} {len(body)}")
+    etag = h.get("ETag")
+    s, _, _ = request("GET", "/" + clip, token=tv_token, device="ci-tv", headers={"If-None-Match": etag or "x"})
+    check("menu clip: ETag revalidation -> 304", s == 304, str(s))
+    s, _, png = request("GET", "/" + m["Buttons"][0]["Select"], token=tv_token, device="ci-tv")
+    check("highlight PNG served", s == 200 and png[:8] == b"\x89PNG\r\n\x1a\n", str(s))
+    for bad in ["manifest.json", "ifo/VIDEO_TS.IFO", "../Test Disc (2026).mkv", "clips/h/..%2F..%2Fmanifest.json", "%2e%2e/x"]:
+        s, _, _ = request("GET", f"/DvdMenus/Assets/{mid}/{bad}", token=tv_token, device="ci-tv")
+        check(f"asset {bad!r} is not served", s in (400, 404), str(s))
+
+    # navigation + play hand-off + end of title back to the menu
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Key": "down"}, token=tv_token, device="ci-tv")
+    check("down arrow moves the highlight", st["Menu"]["Highlighted"] == 2, str(st["Menu"]["Highlighted"]))
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Button": 1}, token=tv_token, device="ci-tv")
+    check("Play button -> play the movie item", st["Mode"] == "play" and st["Play"]["ItemId"] == mid.replace("-", ""), json.dumps(st)[:300])
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Sync", {"Event": "ended", "ItemId": mid}, token=tv_token, device="ci-tv")
+    if st["Mode"] != "menu":
+        wait_state(lambda x: x["Mode"] == "menu", st["Version"])
+    check("end of the movie -> back to the disc menu", st["Mode"] == "menu", st["Mode"])
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Button": 4}, token=tv_token, device="ci-tv")
+    if extra:
+        check("Extras button -> the extra's library item", st["Mode"] == "play" and st["Play"]["ItemId"] == extra["Id"].replace("-", ""), json.dumps(st)[:300])
+
+    # user settings round trip
+    call("POST", "/DvdMenus/UserSettings", {"DefaultToMenu": True, "SkipWarnings": False}, token=token)
+    check("user setting saved", call("GET", "/DvdMenus/UserSettings", token=token)["DefaultToMenu"] is True)
+    check("item reports the user's default", call("GET", f"/DvdMenus/Items/{mid}", token=token)["DefaultToMenu"] is True)
+
+    # a killed helper ends only its session
+    killed = kill_helpers()
+    check("found the helper process to kill", killed >= 1, str(killed))
+    s, _, raw = request("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Key": "up"}, token=tv_token, device="ci-tv")
+    ok = s == 404 or (s == 200 and json.loads(raw)["Mode"] in ("error", "play"))
+    check("after the kill the session ends or reports an error", ok, f"{s} {raw[:200]!r}")
+    s, _, _ = request("GET", "/System/Info", token=token)
+    check("Jellyfin still answers after the helper died", s == 200, str(s))
+    st2 = call("POST", "/DvdMenus/Sessions", {"ItemId": mid, "Client": "tv"}, token=tv_token, device="ci-tv")
+    check("a new session works after the crash", st2["Mode"] == "menu", st2["Mode"])
+    call("DELETE", f"/DvdMenus/Sessions/{st2['SessionId']}", token=tv_token, device="ci-tv")
+
+    # hostile sidecar: its MKV still streams
+    b_print = playback_fingerprint(broken["Id"])
+    check("the movie with a hostile sidecar still streams", b_print[1] in (200, 206), str(b_print[1]))
+
+    # plugin off: identical normal playback
+    plugin_config(token, Enabled=False)
+    off_print = playback_fingerprint(mid)
+    check("PlaybackInfo identical with the plugin on and off", on_print[0] == off_print[0], f"\n{on_print[0][:400]}\n{off_print[0][:400]}")
+    check("stream bytes identical with the plugin on and off", on_print[2] == off_print[2])
+    check("plugin off: no disc menu", call("GET", f"/DvdMenus/Items/{mid}", token=token)["HasMenu"] is False)
+    plugin_config(token, Enabled=True)
+    call("POST", "/DvdMenus/UserSettings", {"DefaultToMenu": False, "SkipWarnings": False}, token=token)
+
+    with open(os.path.join(HERE, "state.json"), "w", encoding="utf-8") as f:
+        json.dump({"base": BASE, "user": USER, "password": PASSWORD, "movie": mid, "extra": extra and extra["Id"],
+                   "injected": injected}, f)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001 - report and fail
+        check("integration run", False, repr(e))
+    print(f"\n{len(failures)} failure(s)" if failures else "\nall passed")
+    sys.exit(1 if failures else 0)

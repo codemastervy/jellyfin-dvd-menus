@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>DVD Menus</title>
+</head>
+<body>
+<div id="DvdMenusPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+<style>
+    #DvdMenusPage table { width: 100%; border-collapse: collapse; font-size: 90%; margin: .5em 0 1em; }
+    #DvdMenusPage th, #DvdMenusPage td { text-align: left; padding: .35em .5em; border-bottom: 1px solid rgba(255,255,255,.08); }
+    #DvdMenusPage .dm-note { opacity: .7; font-size: 90%; }
+    #DvdMenusPage .dm-warn { color: #ffb74d; }
+</style>
+<div data-role="content">
+<div class="content-primary">
+<form id="DvdMenusForm">
+    <div class="verticalSection">
+        <h2 class="sectionTitle">DVD Menus</h2>
+        <p class="dm-note">Ripped DVDs keep their own disc menus. Discs made by dvd-packager have a <code>.dvdmenu</code> file next to the movie.
+            Normal Play always plays the movie file as before. Unofficial, not affiliated with the Jellyfin project.</p>
+        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dmEnabled"><span>On</span></label>
+        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dmDefault"><span>Play opens the disc menu (default for users who haven't chosen)</span></label>
+        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dmSkip"><span>Skip warning screens before the menu (default for users who haven't chosen)</span></label>
+    </div>
+    <div class="verticalSection">
+        <h3 class="sectionTitle">Limits</h3>
+        <div class="inputContainer"><input is="emby-input" type="number" id="dmPerUser" min="1" max="8" label="Disc menus open at once per user"></div>
+        <div class="inputContainer"><input is="emby-input" type="number" id="dmTotal" min="1" max="64" label="Disc menus open at once on the server"></div>
+        <div class="inputContainer"><input is="emby-input" type="number" id="dmMenuIdle" min="1" max="240" label="Close an unused menu after (minutes)"></div>
+        <div class="inputContainer"><input is="emby-input" type="number" id="dmPlayIdle" min="1" max="48" label="Forget a movie started from a menu after (hours without progress)"></div>
+    </div>
+    <div class="verticalSection">
+        <h3 class="sectionTitle">Status</h3>
+        <p id="dmStatus" class="dm-note">Loading…</p>
+        <h4>Discs</h4>
+        <div id="dmDiscs" class="dm-note">Loading…</div>
+    </div>
+    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+</form>
+</div>
+</div>
+<script type="text/javascript">
+(function () {
+    var pluginId = '5b8f0d7e-2a41-4c39-9d0e-7c1f3e6a9b24';
+    var page = document.querySelector('#DvdMenusPage');
+    var config = null;
+    function $(id) { return page.querySelector('#' + id); }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+    function loadStatus() {
+        ApiClient.getJSON(ApiClient.getUrl('DvdMenus/Discs')).then(function (s) {
+            $('dmStatus').innerHTML = [
+                'Helper: ' + esc(s.Helper) + (s.Sandbox ? ' (sandboxed)' : ' <span class="dm-warn">(sandbox off)</span>') + '.',
+                'Web app: ' + esc(s.WebInjection) + '.',
+                (s.Sessions || []).length + ' disc menu(s) open.',
+                'Version ' + esc(s.Version) + '.'
+            ].join(' ');
+            var rows = (s.Discs || []).map(function (d) {
+                return '<tr><td>' + esc(d.Name) + '</td><td>' + (d.Ok ? 'OK' : '<span class="dm-warn">' + esc(d.Error) + '</span>') + '</td><td>' +
+                    esc(d.Standard || '') + '</td><td>' + d.Titles + '</td><td>' + d.Menus + '</td><td>' +
+                    esc((d.MissingTitles || []).join(', ')) + '</td></tr>';
+            });
+            $('dmDiscs').innerHTML = rows.length ? '<table><thead><tr><th>Movie</th><th>Menu file</th><th>Standard</th><th>Titles</th><th>Menus</th><th>Missing files</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' : 'No discs with menus found yet.';
+        }, function () { $('dmStatus').textContent = 'Could not load the status.'; });
+    }
+
+    page.addEventListener('viewshow', function () {
+        Dashboard.showLoadingMsg();
+        ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+            config = c;
+            $('dmEnabled').checked = !!c.Enabled;
+            $('dmDefault').checked = !!c.DefaultToMenu;
+            $('dmSkip').checked = !!c.SkipWarnings;
+            $('dmPerUser').value = c.MaxSessionsPerUser;
+            $('dmTotal').value = c.MaxSessions;
+            $('dmMenuIdle').value = c.MenuIdleMinutes;
+            $('dmPlayIdle').value = c.PlayIdleHours;
+            Dashboard.hideLoadingMsg();
+        });
+        loadStatus();
+    });
+
+    $('DvdMenusForm').addEventListener('submit', function (e) {
+        e.preventDefault();
+        config.Enabled = $('dmEnabled').checked;
+        config.DefaultToMenu = $('dmDefault').checked;
+        config.SkipWarnings = $('dmSkip').checked;
+        config.MaxSessionsPerUser = +$('dmPerUser').value || 2;
+        config.MaxSessions = +$('dmTotal').value || 8;
+        config.MenuIdleMinutes = +$('dmMenuIdle').value || 15;
+        config.PlayIdleHours = +$('dmPlayIdle').value || 6;
+        Dashboard.showLoadingMsg();
+        ApiClient.updatePluginConfiguration(pluginId, config).then(function (r) {
+            Dashboard.processPluginConfigurationUpdateResult(r);
+            loadStatus();
+        });
+        return false;
+    });
+})();
+</script>
+</div>
+</body>
+</html>

@@ -150,3 +150,87 @@ jobs:
           name: packaged-movies
           path: movies/
           if-no-files-found: error
+      - name: Reference frame for the visual test (ffmpeg only, from the disc image)
+        run: python3 -I tests/web-tests/make_reference.py "movies/Test Disc (2026)/Test Disc (2026).dvdmenu" discs/basic.iso reference dvd-packager:ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference
+          path: reference/
+          if-no-files-found: error
+
+  integration:
+    name: Integration (stock Jellyfin 12.4 in Docker + Playwright)
+    needs: [build-host, packager-image, dotnet]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dvdnav-host-linux-x64
+          path: out/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packaged-movies
+          path: tests/integration/media/movies/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reference
+          path: reference/
+      - name: Build the plugin (helper embedded) into the server's plugin folder
+        run: |
+          dotnet publish src/Jellyfin.Plugin.DvdMenus -c Release -o "$RUNNER_TEMP/plugin"
+          d="tests/integration/config/plugins/DVD Menus_1.0.0.0"
+          mkdir -p "$d"
+          cp "$RUNNER_TEMP/plugin/Jellyfin.Plugin.DvdMenus.dll" "$RUNNER_TEMP/plugin/DvdMenus.Format.dll" "$d/"
+          ls -la "$d"
+      - name: Add File Transformation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tests/integration/get-file-transformation.sh tests/integration/config/plugins
+      - name: A second movie with a hostile sidecar
+        run: |
+          m="tests/integration/media/movies"
+          mkdir -p "$m/Broken Disc (2026)"
+          cp "$m/Test Disc (2026)/Test Disc (2026).mkv" "$m/Broken Disc (2026)/Broken Disc (2026).mkv"
+          python3 -I -c '
+          import zipfile, sys
+          with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+              z.writestr("../../escape.txt", b"zip slip")
+              z.writestr("manifest.json", b"{\"formatVersion\": 1}")' "$m/Broken Disc (2026)/Broken Disc (2026).dvdmenu"
+      - name: Start Jellyfin
+        working-directory: tests/integration
+        run: docker compose up -d
+      - name: API integration test
+        run: python3 -I tests/integration/run.py
+      - name: Playwright (Chrome + WebKit)
+        working-directory: tests/web-tests
+        run: |
+          npm ci
+          npx playwright install --with-deps chrome webkit
+          npx playwright test
+      - name: Visual check against the ffmpeg reference (SSIM)
+        run: |
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          tests/web-tests/compare.sh reference/root-menu-reference.png tests/web-tests/out/root-menu-*.png
+      - name: Logs
+        if: ${{ always() }}
+        working-directory: tests/integration
+        run: |
+          docker compose logs jellyfin --tail 400 > jellyfin.log 2>&1 || true
+          docker compose down || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: integration-results
+          path: |
+            tests/integration/jellyfin.log
+            tests/web-tests/out/
+            tests/web-tests/e2e-results.json
+            tests/web-tests/test-results/
+            reference/

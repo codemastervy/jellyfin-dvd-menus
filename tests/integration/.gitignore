@@ -1,0 +1,4 @@
+config/
+media/
+state.json
+jellyfin.log

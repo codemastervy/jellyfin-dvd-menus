@@ -1,0 +1,8 @@
+# CI integration environment: stock Jellyfin 12.4 with File Transformation and this plugin, the packaged test disc as media.
+services:
+  jellyfin:
+    image: ${JELLYFIN_IMAGE}
+    network_mode: host
+    volumes:
+      - ./config:/config
+      - ./media:/media:ro
