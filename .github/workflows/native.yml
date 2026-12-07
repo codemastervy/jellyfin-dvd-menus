@@ -69,6 +69,11 @@ jobs:
           mkdir -p traces && chmod 777 traces
           docker run --rm -v "$PWD/t:/t:ro" -v "$PWD/traces:/out" --entrypoint /bin/sh "$JELLYFIN_IMAGE" \
             /t/spike.sh /t/dvdnav-host /t/discs /out
+      - name: Diagnose (strace of an unsandboxed run)
+        if: failure()
+        run: |
+          docker run --rm -v "$PWD/t:/t:ro" "$ALPINE_IMAGE" sh -c 'apk add --no-cache strace >/dev/null &&
+            strace -f -e trace=open,openat,stat,newfstatat,access,readlink /t/dvdnav-host trace /t/discs/basic.full.dvdmenu --no-sandbox 2>&1 >/dev/null | head -40'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
