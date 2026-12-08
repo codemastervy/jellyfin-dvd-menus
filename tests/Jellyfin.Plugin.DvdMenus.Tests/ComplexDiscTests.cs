@@ -244,6 +244,7 @@ public class ComplexDiscTests
         var st = s.Current;
         Assert.Equal("menu", st.Mode);
         Assert.Equal(576, st.Menu!.FrameHeight);
+        Assert.Equal(lang == "de" ? "vtsm-1-2-1" : "vtsm-1-1-1", st.Menu.ClipId); // the German unit's own video
         Assert.Equal(buttons, st.Menu.Buttons.Count);
         st = await s.ButtonAsync(1, true, null);
         Assert.Equal("play", st.Mode);

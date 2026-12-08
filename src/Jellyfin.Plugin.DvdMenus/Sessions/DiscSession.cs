@@ -46,7 +46,6 @@ public sealed class DiscSession : IAsyncDisposable
         _host = host;
         Options = opts;
         _bridge = bridge;
-        Lu = StateMapper.LanguageUnit(manifest, opts.MenuLang);
         Current = new StateDto(Id, 0, "starting", null, null, null);
     }
 
@@ -57,7 +56,6 @@ public sealed class DiscSession : IAsyncDisposable
     public string SidecarPath { get; }
     public Manifest Manifest { get; }
     public SessionOptions Options { get; }
-    public int Lu { get; }
     public string? JellyfinSessionId { get; set; }
     public DateTime LastActive { get; private set; } = DateTime.UtcNow;
     public StateDto Current { get; private set; }
@@ -150,7 +148,7 @@ public sealed class DiscSession : IAsyncDisposable
                 await SendAsync(s.Phase == "still" ? "STILLDONE" : ToEnd).ConfigureAwait(false);
                 continue;
             }
-            Publish("menu", StateMapper.Menu(Manifest, s, ItemId, Lu), null);
+            Publish("menu", StateMapper.Menu(Manifest, s, ItemId, Options.MenuLang), null);
             if (wasPlaying && fromPlayback && Options.Client != "tv")
             {
                 PlayingItem = null;

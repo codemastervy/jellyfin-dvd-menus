@@ -28,20 +28,25 @@ public static class StateMapper
     public static long ToTicks(long t90k) => t90k * 1000 / 9;
     public static long To90k(long ticks) => ticks * 9 / 1000;
 
-    public static int LanguageUnit(Manifest m, string? menuLang)
-    {
-        if (menuLang is null) return 1;
-        var i = m.MenuLanguages.ToList().FindIndex(l => l == menuLang);
-        return i < 0 ? 1 : i + 1;
-    }
-
-    public static ManifestClip? Clip(Manifest m, HostState s, int lu)
+    /// <summary>
+    /// The clip libdvdnav is showing: menus come in language units per domain (VMGM and each title set list their
+    /// own languages, in their own order). Like libdvdnav, use the unit in the menu language, else the first one.
+    /// </summary>
+    public static ManifestClip? Clip(Manifest m, HostState s, string? menuLang)
     {
         var domain = s.Domain switch { "VMGM" => "vmgm", "VTSM" => "vtsm", _ => null };
         if (domain is null) return null;
         var vts = domain == "vmgm" ? 0 : s.Vts;
-        return m.Clips.FirstOrDefault(c => c.Id == $"{domain}-{vts}-{lu}-{s.Pgcn}")
-               ?? m.Clips.FirstOrDefault(c => c.Domain == domain && c.Vts == vts && c.Pgcn == s.Pgcn);
+        var all = m.Clips.Where(c => c.Domain == domain && c.Vts == vts && c.Pgcn == s.Pgcn).ToList();
+        return all.FirstOrDefault(c => menuLang is not null && c.Lang == menuLang)
+               ?? all.OrderBy(c => LuOf(c.Id)).FirstOrDefault();
+    }
+
+    /// <summary>The language unit number in a clip id ("vtsm-1-2-3" = unit 2).</summary>
+    public static int LuOf(string clipId)
+    {
+        var parts = clipId.Split('-');
+        return parts.Length == 4 && int.TryParse(parts[2], out var lu) ? lu : int.MaxValue;
     }
 
     public static string Asset(Guid itemId, string? entry) => entry is null ? null! : $"DvdMenus/Assets/{itemId:N}/{entry}";
@@ -53,9 +58,9 @@ public static class StateMapper
         return s.Time + Math.Max(0, pts - s.Vobu[0]);
     }
 
-    public static MenuDto Menu(Manifest m, HostState s, Guid itemId, int lu)
+    public static MenuDto Menu(Manifest m, HostState s, Guid itemId, string? menuLang)
     {
-        var clip = Clip(m, s, lu);
+        var clip = Clip(m, s, menuLang);
         var mode = clip?.Aspect == "16:9" ? "wide" : "normal";
         var cell = clip?.Cells.FirstOrDefault(c => c.Cell == s.Cell);
         var cellStart = cell?.Start ?? s.Time;

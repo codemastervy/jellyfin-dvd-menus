@@ -189,7 +189,9 @@ public sealed class Pipeline
         var vtss = new Dictionary<int, VtsIfo>();
         foreach (var t in plan.Titles)
             if (!vtss.ContainsKey(t.Vts)) vtss[t.Vts] = (VtsIfo)IfoFile.Parse(src.ReadAll($"VTS_{t.Vts:00}_0.IFO"));
-        var pal = vmg.MenuVideo.Standard == VideoStandard.Pal;
+        // a disc is PAL or NTSC throughout; the VMG's menu attributes are meaningless when it has no menus
+        var discVideo = vtss.Count > 0 ? vtss[vtss.Keys.Min()].Video : vmg.MenuVideo;
+        var pal = discVideo.Standard == VideoStandard.Pal;
 
         // titles
         var mtitles = new List<ManifestTitle>();
@@ -243,8 +245,11 @@ public sealed class Pipeline
         var files = new Dictionary<string, string>(StringComparer.Ordinal); // entry -> file on disk
         var clipDir = Path.Combine(work, "clips");
         Directory.CreateDirectory(clipDir);
-        var frameW = vmg.MenuVideo.Width;
-        var frameH = vmg.MenuVideo.Height;
+        // overlay frame: the menus' own video attributes, from the VMG if it has menus, else the first title set
+        var menuVideo = vmg.MenuUnits.Count > 0 || vtss.Count == 0 ? vmg.MenuVideo : vtss[vtss.Keys.Min()].MenuVideo;
+        if (menuVideo.Standard != discVideo.Standard) menuVideo = discVideo; // attributes left empty by the authoring tool
+        var frameW = menuVideo.Width;
+        var frameH = menuVideo.Height;
         foreach (var m in plan.Menus)
         {
             var h264 = Path.Combine(clipDir, m.ClipId + ".mp4");
@@ -300,7 +305,7 @@ public sealed class Pipeline
         }
 
         var manifest = new Manifest(Manifest.CurrentVersion, Version, discId, pal ? "PAL" : "NTSC", frameW, frameH,
-            vmg.MenuUnits.Select(u => u.Language).ToList(), mtitles, clips, overlays, null);
+            clips.Select(c => c.Lang).Where(l => !string.IsNullOrEmpty(l)).Distinct().ToList(), mtitles, clips, overlays, null);
         // validate before anything is written to the library
         manifest.Validate(null);
 
