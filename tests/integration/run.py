@@ -73,10 +73,14 @@ def wait_up():
     else:
         sys.exit("Jellyfin did not start")
     for _ in range(90):
-        s, _, _ = request("GET", "/Startup/Configuration")
-        if s != 503:
-            return
+        try:
+            s, _, _ = request("GET", "/Startup/Configuration")
+            if s != 503:
+                return
+        except urllib.error.URLError:
+            pass  # the server can drop its port briefly while it finishes starting
         time.sleep(2)
+    sys.exit("Jellyfin did not finish starting")
 
 
 def setup():
