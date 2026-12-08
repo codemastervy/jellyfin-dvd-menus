@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Disc session <-> Jellyfin: title file -> library item (only if the user can see it), DVD tracks -> MediaStream
 // indexes, and the remote-control Play/Stop commands that hand the movie to the client's own player.
+using System.Collections.Concurrent;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -18,6 +19,11 @@ public sealed class JellyfinBridge : IPlaybackBridge
     private readonly ISessionManager _sessions;
     private readonly IUserManager _users;
     private readonly ILogger<JellyfinBridge> _log;
+
+    // Stop commands sent to a player that hasn't confirmed them yet. A Play sent while the player is still closing the
+    // last movie gets lost (jellyfin-web drops it), e.g. Menu then Extras straight away: Play waits for the stop first.
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _stopping = new();
+    internal static TimeSpan StopWait { get; set; } = TimeSpan.FromSeconds(3);
 
     public JellyfinBridge(ILibraryManager library, IMediaSourceManager sources, ISessionManager sessions, IUserManager users, ILogger<JellyfinBridge> log)
     {
@@ -77,6 +83,11 @@ public sealed class JellyfinBridge : IPlaybackBridge
             SubtitleStreamIndex = play.SubtitleStreamIndex,
             MediaSourceId = play.MediaSourceId,
         };
+        if (_stopping.TryGetValue(s.JellyfinSessionId, out var stopping))
+        {
+            await Task.WhenAny(stopping.Task, Task.Delay(StopWait)).ConfigureAwait(false);
+            _stopping.TryRemove(new KeyValuePair<string, TaskCompletionSource>(s.JellyfinSessionId, stopping));
+        }
         try { await _sessions.SendPlayCommand(s.JellyfinSessionId, s.JellyfinSessionId, req, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception e) // remote control must never break the session
         {
@@ -84,10 +95,19 @@ public sealed class JellyfinBridge : IPlaybackBridge
         }
     }
 
+    /// <summary>A Jellyfin player reported a stop (any item): a Play waiting for it may go now.</summary>
+    public void PlayerStopped(string jellyfinSessionId)
+    {
+        if (_stopping.TryRemove(jellyfinSessionId, out var t)) t.TrySetResult();
+    }
+
     public async Task StopAsync(DiscSession s)
     {
         if (s.JellyfinSessionId is null) return;
         var req = new PlaystateRequest { Command = PlaystateCommand.Stop, ControllingUserId = s.UserId.ToString("N") };
+        // only a player that is playing something will confirm the stop
+        if (_sessions.Sessions.Any(x => x.Id == s.JellyfinSessionId && x.NowPlayingItem is not null))
+            _stopping[s.JellyfinSessionId] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try { await _sessions.SendPlaystateCommand(s.JellyfinSessionId, s.JellyfinSessionId, req, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception e) // remote control must never break the session
         {

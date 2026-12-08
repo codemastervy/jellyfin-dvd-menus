@@ -12,10 +12,12 @@ public sealed class PlaybackSync : IHostedService
 {
     private readonly ISessionManager _sessions;
     private readonly SessionRegistry _registry;
+    private readonly JellyfinBridge _bridge;
     private readonly ILogger<PlaybackSync> _log;
 
-    public PlaybackSync(ISessionManager sessions, SessionRegistry registry, ILogger<PlaybackSync> log)
+    public PlaybackSync(ISessionManager sessions, SessionRegistry registry, JellyfinBridge bridge, ILogger<PlaybackSync> log)
     {
+        _bridge = bridge;
         _sessions = sessions;
         _registry = registry;
         _log = log;
@@ -47,6 +49,7 @@ public sealed class PlaybackSync : IHostedService
 
     private void OnStopped(object? sender, PlaybackStopEventArgs e)
     {
+        if (e.Session is not null) _bridge.PlayerStopped(e.Session.Id);
         foreach (var s in Matching(e).ToList())
         {
             var pos = e.PlaybackPositionTicks ?? 0;
