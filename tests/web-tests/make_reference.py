@@ -11,6 +11,7 @@ import zipfile
 
 sidecar, iso, outdir, image = sys.argv[1:5]
 os.makedirs(outdir, exist_ok=True)
+os.chmod(outdir, 0o777)  # the image runs as uid 1000
 z = zipfile.ZipFile(sidecar)
 m = json.loads(z.read("manifest.json"))
 clip = next(c for c in m["clips"] if c["id"] == "vtsm-1-1-1")

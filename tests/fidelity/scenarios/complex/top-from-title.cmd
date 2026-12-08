@@ -1,0 +1,11 @@
+INIT
+RUN
+ADVANCE 999999999
+KEY enter
+ADVANCE 200000
+MENU title
+KEY right
+KEY enter
+KEY up
+KEY enter
+STATE

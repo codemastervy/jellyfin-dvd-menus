@@ -1,0 +1,9 @@
+INIT menu=de audio=de
+RUN
+ADVANCE 999999999
+STATE
+KEY up
+KEY enter
+KEY enter
+ADVANCE 999999999
+STATE

@@ -1,0 +1,11 @@
+INIT
+RUN
+ADVANCE 999999999
+KEY right
+KEY right
+KEY down
+KEY left
+KEY up
+KEY left
+KEY left
+STATE

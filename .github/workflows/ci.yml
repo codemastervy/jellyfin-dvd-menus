@@ -148,6 +148,12 @@ jobs:
           grep -q "already packaged" second.log
           test -z "$(ls -A work)"
           unzip -l "movies/Test Disc (2026)/Test Disc (2026).dvdmenu" | tail -30
+          # the complex NTSC disc (two title sets, 16:9, subtitles, still cell, chained titles) and the PAL disc
+          for d in complex pal; do
+            run convert "/in/$d" --library /movies --name "Disc $d (2026)" --verbose
+            run verify "/movies/Disc $d (2026)/Disc $d (2026).dvdmenu" --source "/in/$d" --walks 200
+            find "movies/Disc $d (2026)" -type f | sort
+          done
       - name: Watch mode takes an ARM-style hand-off (dvdbackup -M output + job.json renamed into the inbox)
         run: |
           sudo apt-get install -y -qq dvdbackup >/dev/null
