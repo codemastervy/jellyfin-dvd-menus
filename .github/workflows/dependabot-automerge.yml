@@ -1,9 +1,12 @@
 name: dependabot auto-merge
 
-# Minor and patch updates from Dependabot merge by themselves once the required CI checks pass
-# (needs "Allow auto-merge" and a branch rule requiring CI on main). Major updates wait for the owner.
+# Merges a Dependabot minor/patch update only after the ci workflow passed on that exact commit.
+# (Triggered by the finished ci run, so it works without branch protection; majors wait for the owner.)
 
-on: pull_request
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
 
 permissions:
   contents: write
@@ -11,13 +14,29 @@ permissions:
 
 jobs:
   automerge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     runs-on: ubuntu-24.04
     steps:
-      - id: meta
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-      - if: steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch'
+      - name: Merge if minor/patch and the PR head is still the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --squash "$PR"
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --state open --json number,headRefOid,author,title --jq '.[0]')
+          [ -n "$pr" ] || { echo "no open PR"; exit 0; }
+          [ "$(echo "$pr" | jq -r .author.login)" = "app/dependabot" ] || { echo "not dependabot"; exit 0; }
+          [ "$(echo "$pr" | jq -r .headRefOid)" = "$SHA" ] || { echo "PR moved on since this run"; exit 0; }
+          title=$(echo "$pr" | jq -r .title)
+          # "from 1.2.3 to 1.4.0": same major -> merge; a group PR without versions waits for the owner
+          from=$(echo "$title" | sed -n 's/.* from \([0-9][0-9]*\)\..* to .*/\1/p')
+          to=$(echo "$title" | sed -n 's/.* to \([0-9][0-9]*\)\..*/\1/p')
+          if [ -n "$from" ] && [ "$from" = "$to" ]; then
+            gh pr merge "$(echo "$pr" | jq -r .number)" --squash --match-head-commit "$SHA"
+          else
+            echo "major or unknown update ($title): left for the owner"
+          fi
