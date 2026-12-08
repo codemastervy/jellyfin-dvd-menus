@@ -93,3 +93,41 @@ test('Disc menu: warning, root menu with highlights, keys, play, Menu key, resum
     await page.keyboard.press('Escape');
     await expect(page.locator('.dvdm-root')).toHaveCount(0);
 });
+
+test('Complex disc: grid menu by mouse, 16:9 title set reshapes the stage', async ({ page }) => {
+    test.skip(!state.complex, 'complex disc not in the library');
+    await login(page);
+    await page.goto(`${base}/web/#/details?id=${state.complex}`);
+    const open = page.locator('.dvdm-open');
+    await open.waitFor({ state: 'visible', timeout: 60_000 });
+    await open.click();
+    // the first-play logo runs out by itself, then the grid menu holds
+    await page.waitForFunction(() => {
+        const s = window.DvdMenus && window.DvdMenus.lastState;
+        return s && s.Mode === 'menu' && s.Menu && s.Menu.Buttons.length === 6;
+    }, null, { timeout: 60_000 });
+    const aspect = () => page.evaluate(() => {
+        const r = document.querySelector('.dvdm-stage').getBoundingClientRect();
+        return r.width / r.height;
+    });
+    expect(await aspect()).toBeCloseTo(4 / 3, 2);
+    // hover selects, the server agrees
+    await page.locator('.dvdm-btn[data-n="3"]').hover();
+    await page.waitForFunction(() => window.DvdMenus.lastState.Menu.Highlighted === 3, null, { timeout: 15_000 });
+    // click "wide": the 16:9 title set's menu
+    await page.locator('.dvdm-btn[data-n="5"]').click();
+    await page.waitForFunction(() => {
+        const m = window.DvdMenus.lastState.Menu;
+        return m && m.Aspect === '16:9' && m.Buttons.length === 2;
+    }, null, { timeout: 30_000 });
+    await expect.poll(aspect, { timeout: 10_000 }).toBeCloseTo(16 / 9, 2);
+    // its "back" button calls the top menu again (before the 4 s motion menu times out into its title)
+    await page.locator('.dvdm-btn[data-n="2"]').click();
+    await page.waitForFunction(() => {
+        const m = window.DvdMenus.lastState.Menu;
+        return m && m.Buttons.length === 6;
+    }, null, { timeout: 30_000 });
+    expect(await aspect()).toBeCloseTo(4 / 3, 2);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.dvdm-root')).toHaveCount(0);
+});

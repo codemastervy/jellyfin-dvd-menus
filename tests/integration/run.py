@@ -103,6 +103,93 @@ def kill_helpers():
     return out.stdout.count("killed")
 
 
+def complex_checks(token, tv_token, uid, cx, pal):
+    """The complex NTSC disc and the PAL disc through the real server: menus, extras, and the disc's audio and
+    subtitle choices arriving as the right Jellyfin stream indexes of the real MKV."""
+    dev = dict(token=tv_token, device="ci-tv")
+
+    def held(st, sid):
+        for _ in range(40):
+            if st["Mode"] != "menu" or st["Menu"]["Buttons"]:
+                return st
+            m = st["Menu"]
+            if m["Still"] >= 0:
+                st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"StillDone": True}, **dev)
+            else:
+                st = call("POST", f"/DvdMenus/Sessions/{sid}/Sync", {"Event": "tick", "ClipTime": m["NextSync"] or m["ClipDuration"]}, **dev)
+        return st
+
+    def press(sid, n):
+        return call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Button": n}, **dev)
+
+    def streams(item_id):
+        it = call("GET", f"/Items/{item_id}?userId={uid}&fields=MediaStreams", token=token)
+        return {s["Index"]: s for s in it.get("MediaStreams") or []}
+
+    cid = cx["Id"]
+    extras = call("GET", f"/Items/{cid}/SpecialFeatures?userId={uid}", token=token) or []
+    check("complex disc: 3 extras (two chained titles and the 16:9 title)", len(extras) == 3, json.dumps([e.get("Name") for e in extras]))
+    main = streams(cid)
+    langs = sorted((s["Type"], (s.get("Language") or "")[:2]) for s in main.values() if s["Type"] in ("Audio", "Subtitle"))
+    check("complex MKV keeps 2 audio + 2 subtitle tracks with languages", langs == [("Audio", "en"), ("Audio", "fr"), ("Subtitle", "en"), ("Subtitle", "fr")], str(langs))
+    chapters = call("GET", f"/Items/{cid}?userId={uid}&fields=Chapters", token=token).get("Chapters") or []
+    check("complex MKV (joined around its still cell) has all 6 chapters", len(chapters) == 6, str(len(chapters)))
+
+    st = call("POST", "/DvdMenus/Sessions", {"ItemId": cid, "Client": "tv", "MenuLang": "en", "AudioLang": "en", "SubLang": "en"}, **dev)
+    sid = st["SessionId"]
+    st = held(st, sid)
+    check("complex: the grid title menu with 6 buttons", st["Mode"] == "menu" and len(st["Menu"]["Buttons"]) == 6, json.dumps(st)[:300])
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Key": "right"}, **dev)
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Key": "down"}, **dev)
+    check("complex: right then down in the grid -> button 5", st["Menu"]["Highlighted"] == 5, str(st["Menu"]["Highlighted"]))
+    # subtitles: French on
+    st = held(press(sid, 6), sid)
+    st = held(press(sid, 3), sid)
+    st = press(sid, 1)
+    ok = st["Mode"] == "play" and st["Play"]["ItemId"] == cid.replace("-", "")
+    sub = main.get(st["Play"]["SubtitleStreamIndex"]) if ok else None
+    check("complex: disc subtitle menu 'French' -> the MKV's French subtitle stream", bool(sub) and sub["Type"] == "Subtitle" and (sub.get("Language") or "").startswith("fr"),
+          json.dumps(st.get("Play"))[:300] + " " + json.dumps(sub)[:200])
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Sync", {"Event": "stopped", "ItemId": cid, "PositionTicks": 10_000_000}, **dev)
+    st = held(st if st["Mode"] == "menu" else call("GET", f"/DvdMenus/Sessions/{sid}?since=0", **dev), sid)
+    # setup: audio 2 (French)
+    st = held(press(sid, 4), sid)
+    st = held(press(sid, 2), sid)
+    st = press(sid, 1)
+    aud = main.get(st["Play"]["AudioStreamIndex"]) if st["Mode"] == "play" else None
+    check("complex: disc setup 'audio 2' -> the MKV's French audio stream", bool(aud) and aud["Type"] == "Audio" and (aud.get("Language") or "").startswith("fr"),
+          json.dumps(st.get("Play"))[:300])
+    call("DELETE", f"/DvdMenus/Sessions/{sid}", **dev)
+
+    # 16:9 title set, chained titles
+    st = call("POST", "/DvdMenus/Sessions", {"ItemId": cid, "Client": "tv"}, **dev)
+    sid = st["SessionId"]
+    st = held(st, sid)
+    st = held(press(sid, 5), sid)
+    check("complex: the 16:9 title set's menu", st["Mode"] == "menu" and st["Menu"]["Aspect"] == "16:9" and len(st["Menu"]["Buttons"]) == 2, json.dumps(st.get("Menu"))[:300])
+    st = press(sid, 1)
+    ids = {e["Id"].replace("-", "") for e in extras}
+    check("complex: its title is one of the extras", st["Mode"] == "play" and st["Play"]["ItemId"] in ids, json.dumps(st)[:200])
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Sync", {"Event": "ended", "ItemId": st["Play"]["ItemId"]}, **dev)
+    check("complex: after the 16:9 title the disc calls the top menu", st["Mode"] == "menu" and len(st["Menu"]["Buttons"]) == 6, st["Mode"])
+    st = press(sid, 4)
+    first = st["Play"]["ItemId"] if st["Mode"] == "play" else None
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Sync", {"Event": "ended", "ItemId": first}, **dev)
+    check("complex: chained title plays the next extra", st["Mode"] == "play" and st["Play"]["ItemId"] in ids and st["Play"]["ItemId"] != first, json.dumps(st)[:200])
+    call("DELETE", f"/DvdMenus/Sessions/{sid}", **dev)
+
+    # PAL, German menu and audio
+    pid = pal["Id"]
+    st = call("POST", "/DvdMenus/Sessions", {"ItemId": pid, "Client": "tv", "MenuLang": "de", "AudioLang": "de"}, **dev)
+    sid = st["SessionId"]
+    st = held(st, sid)
+    check("PAL: German menu (4 buttons) at 720x576", st["Mode"] == "menu" and len(st["Menu"]["Buttons"]) == 4 and st["Menu"]["FrameHeight"] == 576, json.dumps(st.get("Menu"))[:300])
+    st = press(sid, 1)
+    aud = streams(pid).get(st["Play"]["AudioStreamIndex"]) if st["Mode"] == "play" else None
+    check("PAL: preferred German audio", bool(aud) and (aud.get("Language") or "") in ("de", "ger", "deu"), json.dumps(aud)[:200])
+    call("DELETE", f"/DvdMenus/Sessions/{sid}", **dev)
+
+
 def main():
     wait_up()
     setup()
@@ -113,14 +200,17 @@ def main():
     call("POST", "/Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=false",
          {"LibraryOptions": {"PathInfos": [{"Path": "/media/movies"}], "EnableRealtimeMonitor": False}}, token=token)
     call("POST", "/Library/Refresh", token=token)
-    movie = broken = extra = None
+    movie = broken = extra = complex_ = pal = None
     for _ in range(120):
-        items = call("GET", f"/Items?userId={uid}&recursive=true&includeItemTypes=Movie&fields=Path", token=token)["Items"]
+        items = call("GET", f"/Items?userId={uid}&recursive=true&includeItemTypes=Movie&fields=Path,MediaStreams", token=token)["Items"]
         movie = next((i for i in items if i.get("Path", "").endswith("Test Disc (2026).mkv")), None)
         broken = next((i for i in items if i.get("Path", "").endswith("Broken Disc (2026).mkv")), None)
-        if movie and broken:
+        complex_ = next((i for i in items if i.get("Path", "").endswith("Disc complex (2026).mkv")), None)
+        pal = next((i for i in items if i.get("Path", "").endswith("Disc pal (2026).mkv")), None)
+        if movie and broken and complex_ and pal:
             break
         time.sleep(2)
+    check("library scan found the complex and PAL discs", bool(complex_ and pal))
     check("library scan found both movies", bool(movie and broken))
     if not (movie and broken):
         return
@@ -249,6 +339,9 @@ def main():
     check("a new session works after the crash", st2["Mode"] == "menu", st2["Mode"])
     call("DELETE", f"/DvdMenus/Sessions/{st2['SessionId']}", token=tv_token, device="ci-tv")
 
+    if complex_ and pal:
+        complex_checks(token, tv_token, uid, complex_, pal)
+
     # hostile sidecar: its MKV still streams
     b_print = playback_fingerprint(broken["Id"])
     check("the movie with a hostile sidecar still streams", b_print[1] in (200, 206), str(b_print[1]))
@@ -264,6 +357,7 @@ def main():
 
     with open(os.path.join(HERE, "state.json"), "w", encoding="utf-8") as f:
         json.dump({"base": BASE, "user": USER, "password": PASSWORD, "movie": mid, "extra": extra and extra["Id"],
+                   "complex": complex_ and complex_["Id"],
                    "injected": injected}, f)
 
 
