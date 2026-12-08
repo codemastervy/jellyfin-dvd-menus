@@ -168,7 +168,14 @@ public sealed class DvdMenusController : ControllerBase
         var s = Session(id);
         if (s is null) return NotFound();
         s.Touch();
-        return await s.WaitAsync(since, TimeSpan.FromSeconds(Math.Clamp(wait, 0, 25)), HttpContext.RequestAborted).ConfigureAwait(false);
+        try
+        {
+            return await s.WaitAsync(since, TimeSpan.FromSeconds(Math.Clamp(wait, 0, 25)), HttpContext.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            return new EmptyResult(); // the client went away mid long-poll (menu closed, page left): not an error
+        }
     }
 
     [HttpPost("Sessions/{id}/Input")]

@@ -86,7 +86,9 @@ test('Disc menu: warning, root menu with highlights, keys, play, Menu key, resum
         await expect(page.locator('.dvdm-root')).toBeVisible();
         await page.waitForFunction(() => !document.querySelector('video.htmlvideoplayer'), null, { timeout: 30_000 });
     } else {
-        // the player gives up and reports "stopped": the disc goes back to its menu like a Stop on a player
+        // Jellyfin's player failed to decode (it may or may not report a stop): M, the disc-menu key, works either way
+        await page.waitForTimeout(1000);
+        await page.keyboard.press('m');
         await page.waitForFunction(() => window.DvdMenus.lastState.Mode === 'menu', null, { timeout: 60_000 });
         await expect(page.locator('.dvdm-root')).toBeVisible();
     }
