@@ -424,12 +424,15 @@ def disc_pal(work):
     a chapter menu reached by button; the VMGM title menu is the language-less entry."""
     set_format("pal")
     rr = column(3, y=150)
+    rd = column(4, y=150)  # the German menu has one more button ("Kapitel 2"), so tests can tell them apart
     ffmpeg_still(work / "en_bg.mpg", "0x204020", 1, rr, tone=300)
-    ffmpeg_still(work / "de_bg.mpg", "0x402020", 1, rr, tone=400)
+    ffmpeg_still(work / "de_bg.mpg", "0x402020", 1, rd, tone=400)
     rn = ["play", "chapters", "lang"]
     nav = vertical_nav(rn)
     spumux(work, "en", work / "en_bg.mpg", [(n, r, nav[n]) for n, r in zip(rn, rr)])
-    spumux(work, "de", work / "de_bg.mpg", [(n, r, nav[n]) for n, r in zip(rn, rr)])
+    dn = rn + ["ch2"]
+    nav = vertical_nav(dn)
+    spumux(work, "de", work / "de_bg.mpg", [(n, r, nav[n]) for n, r in zip(dn, rd)])
     cr = column(2, y=150)
     ffmpeg_still(work / "ch_bg.mpg", "0x202040", 1, cr)
     cn = ["ch1", "ch2"]
@@ -445,6 +448,7 @@ def disc_pal(work):
         <button name="play">jump title 1;</button>
         <button name="chapters">jump menu 2;</button>
         <button name="lang">audio = {1 if lang == "en" else 0}; jump menu 1;</button>
+{'        <button name="ch2">jump title 1 chapter 2;</button>' if lang == "de" else ''}
       </pgc>
       <pgc entry="ptt">
         <vob file="ch.mpg" pause="inf"/>

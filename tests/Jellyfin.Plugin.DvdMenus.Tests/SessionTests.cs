@@ -47,46 +47,62 @@ internal sealed class TestDisc : IDisposable
     public static string? Host => Environment.GetEnvironmentVariable("DVDMENUS_HOST");
     public static bool Sandbox => Environment.GetEnvironmentVariable("DVDMENUS_HOST_SANDBOX") == "1";
 
-    public static TestDisc? Open()
+    public static TestDisc? Open(string disc = "basic")
     {
         var root = Environment.GetEnvironmentVariable("DVDMENUS_TESTDISCS");
         if (root is null || Host is null) return null;
-        var src = DvdSource.FromPath(Path.Combine(root, "basic"));
+        var path = Path.Combine(root, disc);
+        if (!Directory.Exists(path))
+        {
+            // CI builds every disc; locally only some may exist
+            if (Environment.GetEnvironmentVariable("CI") == "true") throw new DirectoryNotFoundException(path);
+            return null;
+        }
+        var src = DvdSource.FromPath(path);
         var dir = Directory.CreateTempSubdirectory("dvdm").FullName;
         var sidecar = Path.Combine(dir, "Test.dvdmenu");
         using (var w = SidecarWriter.Create(sidecar)) Pipeline.WriteNavEntries(src, w);
         var vmg = (VmgIfo)IfoFile.Parse(src.ReadAll("VIDEO_TS.IFO"));
-        var vts = (VtsIfo)IfoFile.Parse(src.ReadAll("VTS_01_0.IFO"));
+        var sets = new Dictionary<int, VtsIfo>();
+        for (var v = 1; v <= vmg.TitleSetCount; v++) sets[v] = (VtsIfo)IfoFile.Parse(src.ReadAll($"VTS_{v:00}_0.IFO"));
         var titles = new List<ManifestTitle>();
         foreach (var t in vmg.Titles)
         {
+            var vts = sets[t.TitleSet];
             var (cells, chapters, dur) = TitleMapper.Map(vts, t.VtsTitle);
-            titles.Add(new ManifestTitle(t.Number, 1, t.VtsTitle, t.Number == 1 ? "Test.mkv" : $"extras/Disc title {t.Number:00}.mkv",
-                t.Number == 1 ? "main" : "extra", dur, chapters, cells,
-                new[] { new ManifestStream(0, "en", 0), new ManifestStream(1, "de", 1) }, Array.Empty<ManifestStream>()));
+            var audio = vts.Audio.Select((a, i) => new ManifestStream(i, a.Language, i)).ToArray();
+            var subs = vts.Subpictures.Select((a, i) => new ManifestStream(i, a.Language, i)).ToArray();
+            titles.Add(new ManifestTitle(t.Number, t.TitleSet, t.VtsTitle, t.Number == 1 ? "Test.mkv" : $"extras/Disc title {t.Number:00}.mkv",
+                t.Number == 1 ? "main" : "extra", dur, chapters, cells, audio, subs));
         }
         var clips = new List<ManifestClip>();
         var overlays = new List<ManifestOverlay>();
-        foreach (var (ifo, v) in new (IfoFile, int)[] { (vmg, 0), (vts, 1) })
+        var frameH = vmg.TitleSetCount > 0 ? sets[1].Video.Height : 480;
+        var ifos = new List<(IfoFile, int)> { (vmg, 0) };
+        ifos.AddRange(sets.Select(kv => ((IfoFile)kv.Value, kv.Key)));
+        foreach (var (ifo, v) in ifos)
             foreach (var m in MenuExtractor.MenuPgcs(ifo, v))
             {
                 clips.Add(new ManifestClip(m.ClipId, m.Domain, m.Vts, m.Lang, m.Entry.Number, $"clips/h/{m.ClipId}.mp4", null,
                     m.Pgc.PlaybackTime.Ticks90k, m.Pgc.StillTime, m.Loops, m.Cells, m.Aspect));
-                using var vob = src.Open(MenuExtractor.MenuVob(v));
-                overlays.AddRange(MenuExtractor.Overlays(m, vob, src.Length(MenuExtractor.MenuVob(v)), 720, 480).Overlays);
+                var vob = MenuExtractor.MenuVob(v);
+                if (!src.Has(vob)) continue;
+                using var s = src.Open(vob);
+                overlays.AddRange(MenuExtractor.Overlays(m, s, src.Length(vob), 720, frameH).Overlays);
             }
-        var manifest = new Manifest(1, "test", src.DiscId(), "NTSC", 720, 480, vmg.MenuUnits.Select(u => u.Language).ToList(), titles, clips, overlays);
+        var langs = vmg.MenuUnits.Select(u => u.Language).Concat(sets.Values.SelectMany(x => x.MenuUnits.Select(u => u.Language))).Distinct().ToList();
+        var manifest = new Manifest(1, "test", src.DiscId(), frameH == 576 ? "PAL" : "NTSC", 720, frameH, langs, titles, clips, overlays);
         manifest.Validate(null);
         src.Dispose();
         return new TestDisc(sidecar, manifest);
     }
 
-    public async Task<(DiscSession S, FakeBridge B)> StartAsync(bool skipWarnings = false, string client = "web")
+    public async Task<(DiscSession S, FakeBridge B)> StartAsync(bool skipWarnings = false, string client = "web", string lang = "en")
     {
         var b = new FakeBridge();
         var host = HostClient.StartSidecar(new HostOptions { HostPath = Host!, Sandbox = Sandbox }, Sidecar);
         var s = new DiscSession(Guid.NewGuid(), "dev", FakeBridge.ItemOf(1), Sidecar, Manifest, host,
-            new SessionOptions("en", "en", "en", skipWarnings, client), b) { JellyfinSessionId = "jf" };
+            new SessionOptions(lang, lang, lang, skipWarnings, client), b) { JellyfinSessionId = "jf" };
         await s.StartAsync();
         return (s, b);
     }

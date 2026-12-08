@@ -272,10 +272,31 @@ public sealed class DiscSession : IAsyncDisposable
         if (seek || drift || backwards)
             await SendAsync($"SEEK {pgcTime}").ConfigureAwait(false);
         else if (pgcTime > Host.Time)
-            await SendAsync($"ADVANCE {pgcTime}").ConfigureAwait(false);
+            await AdvanceInTitleAsync(pgcTime).ConfigureAwait(false);
         else return;
         await SettleAsync(true).ConfigureAwait(false);
     });
+
+    /// <summary>
+    /// Runs the title to <paramref name="pgcTime"/>. A still cell inside a title is not in the MKV (the movie just
+    /// goes on), so once the movie is past it the still is ended and the disc continues - its cell commands still run.
+    /// </summary>
+    private async Task AdvanceInTitleAsync(long pgcTime)
+    {
+        if (Host is { Phase: "still" } && Host.InTitle) await SendAsync("STILLDONE").ConfigureAwait(false);
+        for (var guard = 0; guard < 16 && Host is { InTitle: true } h && pgcTime > h.Time; guard++)
+        {
+            var before = (h.Pgcn, h.Cell, h.Time);
+            await SendAsync($"ADVANCE {pgcTime}").ConfigureAwait(false);
+            if (Host is { Phase: "still", InTitle: true } st && pgcTime > st.Time)
+            {
+                await SendAsync("STILLDONE").ConfigureAwait(false);
+                continue;
+            }
+            if (Host is null || (Host.Pgcn, Host.Cell, Host.Time) == before) break;
+            if (Host.Phase != "still") break;
+        }
+    }
 
     /// <summary>The movie ended (played to the end): the disc continues with the title's post commands.</summary>
     public Task<StateDto> EndedAsync(Guid itemId) => Locked(async () =>
@@ -323,7 +344,7 @@ public sealed class DiscSession : IAsyncDisposable
         if (predicted >= title.Duration - 45000) return; // the end comes as a PlaybackStopped event
         var pgcTime = StateMapper.PgcTimeOf(title, Host.Pgcn, predicted);
         if (pgcTime <= Host.Time) return;
-        await SendAsync($"ADVANCE {pgcTime}").ConfigureAwait(false);
+        await AdvanceInTitleAsync(pgcTime).ConfigureAwait(false);
         await SettleAsync(true).ConfigureAwait(false);
     });
 

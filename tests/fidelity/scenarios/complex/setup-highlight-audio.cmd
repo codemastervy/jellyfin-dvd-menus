@@ -4,6 +4,7 @@ ADVANCE 999999999
 KEY right
 KEY right
 KEY enter
+STATE
 KEY down
 KEY down
 KEY down
@@ -12,11 +13,8 @@ KEY enter
 STATE
 KEY enter
 KEY down
-KEY down
-KEY down
 KEY enter
-KEY down
+STATE
 KEY enter
-KEY enter
-ADVANCE 999999999
+ADVANCE 100
 STATE

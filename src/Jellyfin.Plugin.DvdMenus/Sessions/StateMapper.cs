@@ -108,8 +108,11 @@ public static class StateMapper
         int? audio = null, sub = null;
         if (s.Sprm is { Length: >= 3 })
         {
-            // SPRM1 = 15 (nothing chosen yet): libdvdnav plays the first available stream, which is the lowest one listed
-            var a = t.Audio.FirstOrDefault(x => x.DvdStream == s.Sprm[1]) ?? t.Audio.OrderBy(x => x.DvdStream).FirstOrDefault();
+            // SPRM1 = 15 (the disc chose nothing): a player takes the stream in the preferred audio language
+            // (SPRM16, set by INIT audio=xx), else the lowest one listed. libdvdnav leaves this to the player.
+            var a = t.Audio.FirstOrDefault(x => x.DvdStream == s.Sprm[1])
+                    ?? (s.Sprm.Length > 16 ? t.Audio.Where(x => x.Lang == LangCode(s.Sprm[16])).OrderBy(x => x.DvdStream).FirstOrDefault() : null)
+                    ?? t.Audio.OrderBy(x => x.DvdStream).FirstOrDefault();
             audio = a?.MkvOrder;
             var sp = s.Sprm[2];
             if ((sp & 0x40) != 0)
@@ -119,6 +122,13 @@ public static class StateMapper
             }
         }
         return new PlayTarget(t, Math.Min(mkv, t.Duration), audio, sub);
+    }
+
+    /// <summary>A language SPRM (two ASCII letters, big-endian) as "en", or null.</summary>
+    public static string? LangCode(int sprm)
+    {
+        char a = (char)((sprm >> 8) & 0xFF), b = (char)(sprm & 0xFF);
+        return char.IsAsciiLetterLower(a) && char.IsAsciiLetterLower(b) ? new string(new[] { a, b }) : null;
     }
 
     /// <summary>MKV times the server must hear about: every cell end and the title end.</summary>

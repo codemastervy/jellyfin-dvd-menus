@@ -68,6 +68,11 @@ position of the MKV:
   display mode; the session uses "normal" for 4:3 discs and "wide" for 16:9. Letterbox/pan-scan on a 4:3 TV is
   not offered.
 - **Angles** and seamless branching: one MKV per reachable title, angle 1.
+- **Still cells inside a title** (e.g. a 2 s hold between scenes): the MKV has no hold (ffmpeg's dvdvideo demuxer
+  plays straight through), so the movie goes on; when the reported position passes the still the server ends it and
+  libdvdnav continues, so the following cells and their commands still run (tested on the "complex" disc).
+- **Preferred audio language**: libdvdnav leaves SPRM1 unset (15) when a disc doesn't choose; like a player, the
+  plugin then takes the title's stream in the viewer's audio language (SPRM16), else the lowest stream.
 - Menus inside a title (a title domain still with buttons, rare) are shown as the MKV paused, without highlights.
 - Mid-title track changes by the disc reach the client only at the next title start.
 - Blu-ray (HDMV) is out of scope. HDMV menus are IG streams with their own button/page model and a different
