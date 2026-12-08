@@ -7,3 +7,5 @@ node_modules/
 *.dvdmenu
 !tests/**/fixtures/*.dvdmenu
 .DS_Store
+__pycache__/
+*.pyc

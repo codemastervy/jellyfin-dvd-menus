@@ -1,5 +1,5 @@
 # ARM with DVD menus + dvd-packager. Replaces the plain ARM container of your ARM setup.
-# Copy next to your other compose files, adjust the paths in .env (see arm/README.md), then:
+# Copy next to your other compose files, copy .env.example to .env and set your paths (see README.md, "Ripping with ARM"), then:
 #   docker compose pull && docker compose up -d
 # Updates: CI publishes new images only after every test passed; this server only pulls.
 services:
