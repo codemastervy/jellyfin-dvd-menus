@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: nuget
+    directories: [/src/DvdMenus.Format, /src/DvdMenus.Packager, /src/Jellyfin.Plugin.DvdMenus, /tests/DvdMenus.Format.Tests, /tests/DvdMenus.Packager.Tests, /tests/Jellyfin.Plugin.DvdMenus.Tests]
+    schedule: { interval: weekly }
+    groups:
+      nuget: { patterns: ['*'] }
+  - package-ecosystem: npm
+    directory: /tests/web-tests
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directories: [/packager, /arm]
+    schedule: { interval: weekly }

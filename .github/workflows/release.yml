@@ -1,0 +1,81 @@
+name: release
+
+# Tag vX.Y.Z on a commit whose CI is green: builds the plugin zip (helper embedded), attaches it to a GitHub
+# release, updates manifest.json on GitHub Pages (the plugin repository URL), and tags the images with the version.
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  ALPINE_IMAGE: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require a green CI run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$ok" = "0" ]; then echo "::error::CI has not passed for $GITHUB_SHA"; exit 1; fi
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the static helper
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$ALPINE_IMAGE" sh -euc '
+            apk add --no-cache build-base meson ninja pkgconf linux-headers curl xz patch >/dev/null
+            native/build.sh /src/out'
+          sudo chown -R "$(id -u)" out
+      - name: Build the zip
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 -I tools/release/test_release_tools.py
+          version=$(python3 -I tools/release/plugin_version.py "$TAG")
+          echo "PLUGIN_VERSION=$version" >> "$GITHUB_ENV"
+          dotnet publish src/Jellyfin.Plugin.DvdMenus -c Release -p:Version="$version" -o "$RUNNER_TEMP/plugin"
+          mkdir -p dist
+          (cd "$RUNNER_TEMP/plugin" && zip -X "$GITHUB_WORKSPACE/dist/dvd-menus_$version.zip" Jellyfin.Plugin.DvdMenus.dll DvdMenus.Format.dll)
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "DVD Menus ${TAG#v}" --generate-notes
+          gh release upload "$TAG" dist/*.zip --clobber
+      - name: Update manifest.json (gh-pages)
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          zip="dist/dvd-menus_$PLUGIN_VERSION.zip"
+          url="https://github.com/$REPO/releases/download/$TAG/$(basename "$zip")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth 1 origin gh-pages; then
+            git worktree add "$RUNNER_TEMP/pages" FETCH_HEAD
+            git -C "$RUNNER_TEMP/pages" switch -c gh-pages
+          else
+            git worktree add --detach "$RUNNER_TEMP/pages"
+            git -C "$RUNNER_TEMP/pages" switch --orphan gh-pages
+          fi
+          python3 -I tools/release/update_manifest.py "$RUNNER_TEMP/pages/manifest.json" build.yaml \
+            --version "$PLUGIN_VERSION" --zip "$zip" --url "$url"
+          touch "$RUNNER_TEMP/pages/.nojekyll"
+          git -C "$RUNNER_TEMP/pages" add manifest.json .nojekyll
+          git -C "$RUNNER_TEMP/pages" commit -m "Plugin $PLUGIN_VERSION"
+          git -C "$RUNNER_TEMP/pages" push origin gh-pages
