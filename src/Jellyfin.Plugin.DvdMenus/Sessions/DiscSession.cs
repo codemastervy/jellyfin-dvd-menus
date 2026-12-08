@@ -120,8 +120,10 @@ public sealed class DiscSession : IAsyncDisposable
                     await SendAsync(ToEnd).ConfigureAwait(false);
                     continue;
                 }
-                if (_resume is { } rs && rs.Ttn == target!.Title.Ttn && Math.Abs(StateMapper.To90k(play.StartTicks) - rs.Pos90k) < 5 * 90000)
-                    play = play with { StartTicks = StateMapper.ToTicks(rs.Pos90k) }; // exact stop position, not the VOBU start
+                // libdvdnav resumes at the VOBU at or just before the stop point (VOBUs are <= ~1 s): then use the exact stop
+                // position. Anything else (a chapter jump, even close by) is not a resume.
+                if (_resume is { } rs && rs.Ttn == target!.Title.Ttn && rs.Pos90k - StateMapper.To90k(play.StartTicks) is >= 0 and <= 108000)
+                    play = play with { StartTicks = StateMapper.ToTicks(rs.Pos90k) };
                 _resume = null;
                 var samePlayback = wasPlaying && fromPlayback && Current.Play?.ItemId == play.ItemId;
                 Publish("play", null, play);
