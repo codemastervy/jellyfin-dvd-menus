@@ -6,3 +6,5 @@ traces/
 node_modules/
 .git/
 *.dvdmenu
+__pycache__/
+*.pyc
