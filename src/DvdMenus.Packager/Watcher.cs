@@ -71,7 +71,7 @@ public sealed class Watcher
                     else
                     {
                         Directory.CreateDirectory(done);
-                        Directory.Move(dir, Path.Combine(done, leaf));
+                        MoveDir(dir, Path.Combine(done, leaf));
                     }
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
@@ -81,14 +81,45 @@ public sealed class Watcher
                     var to = Path.Combine(failed, leaf);
                     try
                     {
-                        Directory.Move(dir, to);
+                        MoveDir(dir, to);
                         await File.WriteAllTextAsync(Path.Combine(to, "dvd-packager-error.txt"), e.ToString(), CancellationToken.None);
                     }
-                    catch (IOException io) { _log($"could not move {leaf} to failed: {io.Message}"); }
+                    catch (Exception io) when (io is IOException or UnauthorizedAccessException)
+                    {
+                        // never retry it in a loop: mark it so the next scans skip it
+                        _log($"could not move {leaf} to failed: {io.Message}");
+                        try { Directory.Move(dir, Path.Combine(Path.GetDirectoryName(dir)!, "." + leaf + ".failed")); } catch (IOException) { }
+                    }
                 }
             }
             if (once) return;
             try { await Task.Delay(_interval, ct); } catch (OperationCanceledException) { return; }
         }
+    }
+
+    /// <summary>Rename; across file systems (separate mounts) copy then delete.</summary>
+    internal static void MoveDir(string from, string to)
+    {
+        if (Directory.Exists(to)) to += "-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+        try
+        {
+            Directory.Move(from, to);
+            return;
+        }
+        catch (IOException) when (Directory.Exists(from) && !Directory.Exists(to))
+        {
+            // EXDEV: different mounts
+        }
+        CopyDir(from, to + ".part");
+        Directory.Move(to + ".part", to);
+        Directory.Delete(from, true);
+    }
+
+    private static void CopyDir(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var f in Directory.EnumerateFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
+        foreach (var d in Directory.EnumerateDirectories(from))
+            if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0) CopyDir(d, Path.Combine(to, Path.GetFileName(d)));
     }
 }

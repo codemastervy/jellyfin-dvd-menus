@@ -41,11 +41,9 @@ services:
     environment:
       JELLYFIN_URL: ${JELLYFIN_URL:-}           # e.g. http://jellyfin:8096 ; empty = Jellyfin's own scan finds the movie
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
-    command: ["watch", "/inbox", "--library", "/movies"]
+    # inbox, dvdmenus-done and dvdmenus-failed sit side by side in ARM's RAW_PATH (one mount: moves are renames)
+    command: ["watch", "/raw/dvdmenus-inbox", "--library", "/movies"]
     volumes:
-      # ARM's RAW_PATH (default /home/arm/media/raw) + dvdmenus-inbox
-      - ${ARM_MEDIA}/raw/dvdmenus-inbox:/inbox
-      - ${ARM_MEDIA}/raw/dvdmenus-done:/dvdmenus-done
-      - ${ARM_MEDIA}/raw/dvdmenus-failed:/dvdmenus-failed
+      - ${ARM_MEDIA}/raw:/raw
       - ${MOVIES}:/movies
       - ${PACKAGER_WORK}:/work

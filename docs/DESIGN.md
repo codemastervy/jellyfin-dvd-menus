@@ -225,3 +225,20 @@ overlays/<pgc>/<hli>/<mode>/b<NN>-sel.png, b<NN>-act.png   button crops recolour
 - In CI: unit + fuzz + fidelity traces (full vs skeleton vs API), real 12.4 integration (helper runs, sandbox holds, MKV playback unchanged), Playwright visual SSIM. ARM image patch/dvdbackup tests.
 - On your server: pull images, install the plugin from the Pages repo, run `dvd-packager convert` on one existing VIDEO_TS (dry-run first), then `verify --source`.
 - Then insert a disc → ARM → packager → "Play with disc menu" on web, iPhone and TCL. Navigate, play the movie, a scene and an extra, switch audio/subs from the disc's setup menu, press Menu mid-movie and resume. Normal Play still plays the MKV as before.
+
+---
+
+## 14. As built: deviations from this design (2026-12-08)
+| Planned | Built | Why |
+|---|---|---|
+| Length-prefixed JSON protocol for dvdnav-host | One-line commands, one JSON line per reply (docs/VM.md), at most 256 printable characters per command | Simpler to fuzz and to read in traces; the same strictness |
+| Zip with STORE media and deflated JSON | STORE only, no zip64 (so a sidecar is ≤ 4 GiB), sha256 per entry in an extra field | One code path for reads and ranges; no decompression bombs at all |
+| Sidecar index kept by a library scan task | Found on demand next to the item (`<movie>.dvdmenu`, or the parent's for `extras/`), cached by size and mtime | Nothing to keep in sync, nothing written to Jellyfin's data |
+| dvd-packager image with a static ffmpeg + jellyfin-ffmpeg from apt | Built FROM the pinned Jellyfin image (its jellyfin-ffmpeg does the QSV encode); ffmpeg-dvd built in the same image with static libdvdnav/libdvdread/x264 | Same drivers and ffmpeg as the server, no extra apt repo |
+| libdvdnav entry point to be checked | 7.0.0 has no `dvdnav_open_files`: three small patches in native/patches (open_files, read registers, position in menus) | The helper reads the sidecar through callbacks, never the file system |
+| ISO via DiscUtils | Own minimal ISO 9660 reader (read-only) | No extra dependency; dvdauthor/genisoimage ISOs and DVD-Video ISOs are plain ISO 9660 + UDF bridge |
+| Admin "Rescan"/"Check" buttons | Dashboard shows the disc list, why a sidecar was rejected, helper/sandbox and web status; `dvd-packager verify` is the check | The plugin never needs a rescan (on-demand index) |
+| TV: preload of the root clip | Not done; the menu opens with ExoPlayer's normal buffering (the clip is a few MB on the LAN) | No cache layer in the app for it; see the PR |
+| TV: disc titles in whatever player is set | Always the built-in player | Only it reports positions back |
+| Fuzzing in CI (libFuzzer, SharpFuzz) | Not built yet: the parsers have hostile-input unit tests, the host has the instruction/block limit and the sandbox tests | Time; listed as open work in README |
+| Release workflow, Pages manifest, ghcr publish, Dependabot, weekly rebuild | See README › Updates (workflows in .github/) | |

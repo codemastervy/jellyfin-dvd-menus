@@ -1,19 +1,12 @@
 --- a/arm/ripper/main.py
 +++ b/arm/ripper/main.py
-@@ -29,6 +29,7 @@
- from arm.models.system_drives import SystemDrives  # noqa: E402
- from arm.ripper import (arm_ripper, identify, logger,  # noqa: E402
-                         music_brainz, utils)
-+from arm.ripper import arm_dvdmenus  # noqa: E402  DVD Menus (arm-dvdmenus image)
- from arm.ripper.ARMInfo import ARMInfo  # noqa E402
- from arm.ui import app, constants, db  # noqa E402
- from arm.ui.settings import DriveUtils as drive_utils  # noqa E402
-@@ -125,7 +126,9 @@
+@@ -125,7 +125,10 @@
  
      # Ripper type assessment for the various media types
      # Type: dvd/bluray
 -    if job.disctype in ["dvd", "bluray"]:
-+    if job.disctype == "dvd" and arm_dvdmenus.enabled():  # DVD Menus (arm-dvdmenus image)
++    from arm.ripper import arm_dvdmenus  # DVD Menus (arm-dvdmenus image)
++    if job.disctype == "dvd" and arm_dvdmenus.enabled():
 +        arm_dvdmenus.rip_dvd(job)
 +    elif job.disctype in ["dvd", "bluray"]:
          arm_ripper.rip_visual_media(have_dupes, job, log_file, job.has_track_99)

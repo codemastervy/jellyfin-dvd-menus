@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds a static (musl, static-pie) dvdnav-host against the pinned libdvdread/libdvdnav.
-# Run inside the pinned Alpine image (see .github/workflows/native.yml). Usage: native/build.sh <outdir>
+# Run inside the pinned Alpine image (see .github/workflows/ci.yml). Usage: native/build.sh <outdir>
 set -eu
 OUT=${1:?outdir}
 HERE=$(cd "$(dirname "$0")" && pwd)
