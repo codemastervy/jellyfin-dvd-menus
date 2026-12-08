@@ -14,7 +14,7 @@
     function api() { return window.ApiClient; }
     function token() { var c = api(); return c && c.accessToken ? c.accessToken() : ''; }
     function url(path) { return api().getUrl(path); }
-    function assetUrl(path) { return path ? url(path) + (path.indexOf('?') < 0 ? '?' : '&') + 'api_key=' + encodeURIComponent(token()) : null; }
+    function assetUrl(path) { return path ? url(path) + (path.indexOf('?') < 0 ? '?' : '&') + 'ApiKey=' + encodeURIComponent(token()) : null; }
 
     function call(method, path, body, signal) {
         return fetch(url(path), {

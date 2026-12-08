@@ -239,7 +239,7 @@ def main():
     def playback_fingerprint(item_id):
         info = call("POST", f"/Items/{item_id}/PlaybackInfo?userId={uid}", {"UserId": uid, "MaxStreamingBitrate": 120000000}, token=token)
         srcs = [{k: v for k, v in s.items() if k not in ("TranscodingUrl", "LiveStreamId")} for s in info["MediaSources"]]
-        status, _, raw = request("GET", f"/Videos/{item_id}/stream.mkv?static=true&api_key={token}", headers={"Range": "bytes=0-1048575"}, auth=False)
+        status, _, raw = request("GET", f"/Videos/{item_id}/stream.mkv?static=true&ApiKey={token}", headers={"Range": "bytes=0-1048575"}, auth=False)
         return json.dumps(srcs, sort_keys=True), status, hashlib.sha256(raw).hexdigest()
 
     on_print = playback_fingerprint(mid)
@@ -316,6 +316,9 @@ def main():
     clip = m["H264"]
     s, h, body = request("GET", "/" + clip, token=tv_token, device="ci-tv", headers={"Range": "bytes=0-99"})
     check("menu clip: range request -> 206 with 100 bytes", s == 206 and len(body) == 100 and body[4:8] == b"ftyp", f"{s} {len(body)}")
+    # a <video> element can't send headers: the web player authenticates media URLs with ?ApiKey= (what 12.4 accepts)
+    s, _, body = request("GET", "/" + clip + "?ApiKey=" + tv_token, auth=False, headers={"Range": "bytes=0-99"})
+    check("menu clip loads with only ?ApiKey= (as the browser's <video> asks)", s == 206 and len(body) == 100, str(s))
     etag = h.get("ETag")
     s, _, _ = request("GET", "/" + clip, token=tv_token, device="ci-tv", headers={"If-None-Match": etag or "x"})
     check("menu clip: ETag revalidation -> 304", s == 304, str(s))
