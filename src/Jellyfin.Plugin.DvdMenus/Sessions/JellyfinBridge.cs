@@ -36,7 +36,9 @@ public sealed class JellyfinBridge : IPlaybackBridge
         if (!full.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return null;
         var item = _library.FindByPath(full, false);
         var user = _users.GetUserById(s.UserId);
-        return item is not null && user is not null && item.IsVisible(user, false) ? item : null;
+        if (item is null || user is null) return null;
+        // Jellyfin's own access check (library folders included), not just ratings
+        return _library.GetItemById<BaseItem>(item.Id, user) is not null && item.IsVisible(user, false) ? item : null;
     }
 
     public static int? StreamIndex(IReadOnlyList<MediaStream> streams, MediaStreamType type, int? order)

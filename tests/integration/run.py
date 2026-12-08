@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("JF", "http://127.0.0.1:8096")
@@ -103,6 +104,17 @@ def kill_helpers():
     return out.stdout.count("killed")
 
 
+def wait_extras(token, uid, item_id, want):
+    """Extras are attached while the movie's metadata refreshes, a little after the movie itself appears."""
+    extras = []
+    for _ in range(90):
+        extras = call("GET", f"/Items/{item_id}/SpecialFeatures?userId={uid}", token=token) or []
+        if len(extras) >= want:
+            break
+        time.sleep(2)
+    return extras
+
+
 def complex_checks(token, tv_token, uid, cx, pal):
     """The complex NTSC disc and the PAL disc through the real server: menus, extras, and the disc's audio and
     subtitle choices arriving as the right Jellyfin stream indexes of the real MKV."""
@@ -127,7 +139,7 @@ def complex_checks(token, tv_token, uid, cx, pal):
         return {s["Index"]: s for s in it.get("MediaStreams") or []}
 
     cid = cx["Id"]
-    extras = call("GET", f"/Items/{cid}/SpecialFeatures?userId={uid}", token=token) or []
+    extras = wait_extras(token, uid, cid, 3)
     check("complex disc: 3 extras (two chained titles and the 16:9 title)", len(extras) == 3, json.dumps([e.get("Name") for e in extras]))
     main = streams(cid)
     langs = sorted((s["Type"], (s.get("Language") or "")[:2]) for s in main.values() if s["Type"] in ("Audio", "Subtitle"))
@@ -215,7 +227,7 @@ def main():
     if not (movie and broken):
         return
     mid = movie["Id"]
-    extras = call("GET", f"/Items/{mid}/SpecialFeatures?userId={uid}", token=token) or []
+    extras = wait_extras(token, uid, mid, 1)
     extra = next((e for e in extras if "Disc title 02" in (e.get("Name") or "") or "Disc title 02" in (e.get("Path") or "")), None)
     check("the extra is a special feature of the movie", extra is not None, json.dumps(extras)[:300])
 
@@ -306,7 +318,7 @@ def main():
     s, _, png = request("GET", "/" + m["Buttons"][0]["Select"], token=tv_token, device="ci-tv")
     check("highlight PNG served", s == 200 and png[:8] == b"\x89PNG\r\n\x1a\n", str(s))
     for bad in ["manifest.json", "ifo/VIDEO_TS.IFO", "../Test Disc (2026).mkv", "clips/h/..%2F..%2Fmanifest.json", "%2e%2e/x"]:
-        s, _, _ = request("GET", f"/DvdMenus/Assets/{mid}/{bad}", token=tv_token, device="ci-tv")
+        s, _, _ = request("GET", f"/DvdMenus/Assets/{mid}/{urllib.parse.quote(bad, safe='/%')}", token=tv_token, device="ci-tv")
         check(f"asset {bad!r} is not served", s in (400, 404), str(s))
 
     # navigation + play hand-off + end of title back to the menu

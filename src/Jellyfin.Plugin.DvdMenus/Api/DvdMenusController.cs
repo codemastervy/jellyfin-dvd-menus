@@ -96,8 +96,11 @@ public sealed class DvdMenusController : ControllerBase
     private BaseItem? Visible(Guid itemId, Guid userId)
     {
         var user = _users.GetUserById(userId);
-        var item = user is null ? null : _library.GetItemById(itemId);
-        return item is not null && item.IsVisible(user!, false) ? item : null;
+        if (user is null) return null;
+        // GetItemById<T>(id, user) is Jellyfin's own access check (library folders, parental rating, ...); IsVisible
+        // alone only covers ratings and would let a user without access to the library open the menu.
+        var item = _library.GetItemById<BaseItem>(itemId, user);
+        return item is not null && item.IsVisible(user, false) ? item : null;
     }
 
     private DvdMenus.Configuration.UserSetting SettingsFor(Guid userId)
