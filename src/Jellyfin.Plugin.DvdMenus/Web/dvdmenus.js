@@ -165,6 +165,27 @@
             });
     };
 
+    // Browsers only autoplay with sound after a user gesture (Safari/iOS strictly), e.g. not when a movie ended by
+    // itself. Then the menu plays muted, like a muted TV, and the next key or tap turns the sound on.
+    Player.prototype.autoplayBlocked = function () {
+        var self = this, v = this.video;
+        if (v.muted) { this.message('Press OK or click to start the menu'); return; }
+        v.muted = true;
+        this.autoMuted = true;
+        var p = v.play();
+        var ok = function () { self.message('Sound is off: press any key or tap to hear the menu'); };
+        var fail = function () { self.message('Press OK or click to start the menu'); };
+        if (p && p.then) p.then(ok, fail); else ok();
+    };
+
+    Player.prototype.userGesture = function () {
+        if (!this.autoMuted) return;
+        this.autoMuted = false;
+        this.video.muted = false;
+        this.message('');
+        if (this.video.paused && !(this.state && this.state.Menu && this.state.Menu.Still >= 0)) this.video.play();
+    };
+
     Player.prototype.message = function (t) {
         this.msg.textContent = t || '';
         this.msg.classList.toggle('dvdm-show', !!t);
@@ -244,7 +265,7 @@
             if (m.Still < 255) this.stillTimer = setTimeout(function () { self.send({ StillDone: true }); }, m.Still * 1000);
         } else {
             var p = v.play();
-            if (p && p.catch) p.catch(function () { self.message('Press OK or click to start the menu'); v.muted = false; });
+            if (p && p.catch) p.catch(function () { self.autoplayBlocked(); });
         }
         // highlights
         this.baseImg.src = m.Base ? assetUrl(m.Base) : '';
@@ -308,6 +329,7 @@
 
     Player.prototype.key = function (e) {
         if (!this.state || this.state.Mode !== 'menu') return;
+        this.userGesture();
         var k = e.key;
         var handled = true;
         if (DIRS[k]) {
@@ -343,6 +365,7 @@
     };
 
     Player.prototype.tap = function (e) {
+        this.userGesture();
         var n = this.buttonAt(e);
         if (this.video.paused && !(this.state && this.state.Menu && this.state.Menu.Still >= 0)) this.video.play();
         if (!n) return;

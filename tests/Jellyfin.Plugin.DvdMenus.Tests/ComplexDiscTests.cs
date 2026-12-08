@@ -159,11 +159,13 @@ public class ComplexDiscTests
         await s.ButtonAsync(1, true, null);
         var item = FakeBridge.ItemOf(1);
         StateDto st = s.Current;
+        var version = st.Version;
         for (var t = 1; t <= 11; t++)
         {
             st = await s.ProgressAsync(item, Ticks(t), false, false);
             Assert.Equal("play", st.Mode);
         }
+        Assert.Equal(version, st.Version); // the movie going on is not a new state for clients
         Assert.Equal(1, s.Host!.Gprm[4]); // cell 4's command ran
         st = await s.EndedAsync(item);
         Assert.Equal("menu", st.Mode);

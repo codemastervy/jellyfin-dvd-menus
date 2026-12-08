@@ -124,6 +124,9 @@ public sealed class DiscSession : IAsyncDisposable
                     play = play with { StartTicks = StateMapper.ToTicks(rs.Pos90k) };
                 _resume = null;
                 var samePlayback = wasPlaying && fromPlayback && Current.Play?.ItemId == play.ItemId;
+                // the movie just goes on: nothing new for clients (no new version, no re-render every progress report)
+                if (samePlayback && Current.Play is { } cp && cp.Ttn == play.Ttn &&
+                    cp.AudioStreamIndex == play.AudioStreamIndex && cp.SubtitleStreamIndex == play.SubtitleStreamIndex) return;
                 Publish("play", null, play);
                 if (!samePlayback && Options.Client != "tv")
                 {
