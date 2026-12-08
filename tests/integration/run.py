@@ -99,7 +99,7 @@ def plugin_config(token, **changes):
 
 
 def kill_helpers():
-    script = 'for p in /proc/[0-9]*; do if tr "\\0" " " < $p/cmdline 2>/dev/null | grep -q "dvdnav-host serve"; then kill -9 ${p#/proc/} && echo killed; fi; done'
+    script = 'for p in /proc/[0-9]*; do if tr "\\0" " " < $p/cmdline 2>/dev/null | grep -q "dvdnav-host-[0-9a-f]* serve"; then kill -9 ${p#/proc/} && echo killed; fi; done'
     out = subprocess.run(["docker", "compose", "exec", "-T", "jellyfin", "sh", "-c", script], cwd=HERE, capture_output=True, text=True)
     return out.stdout.count("killed")
 
@@ -330,6 +330,10 @@ def main():
     if st["Mode"] != "menu":
         wait_state(lambda x: x["Mode"] == "menu", st["Version"])
     check("end of the movie -> back to the disc menu", st["Mode"] == "menu", st["Mode"])
+    # the disc's end command calls its chapter menu (Scenes); Menu -> root, then Extras
+    check("the disc's own end command shows the Scenes menu", st["Menu"]["ClipId"] == "vtsm-1-1-2", st["Menu"]["ClipId"])
+    st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Menu": "root"}, token=tv_token, device="ci-tv")
+    check("Menu key -> root menu", st["Menu"]["ClipId"] == "vtsm-1-1-1", st["Menu"]["ClipId"])
     st = call("POST", f"/DvdMenus/Sessions/{sid}/Input", {"Button": 4}, token=tv_token, device="ci-tv")
     if extra:
         check("Extras button -> the extra's library item", st["Mode"] == "play" and st["Play"]["ItemId"] == extra["Id"].replace("-", ""), json.dumps(st)[:300])

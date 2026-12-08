@@ -215,6 +215,27 @@ public class SessionTests
         Assert.Equal("play 1 @0 audio 1", b.Calls[^1]);
     }
 
+    [Theory]
+    [InlineData("tv")]
+    [InlineData("web")]
+    public async Task Extras_after_the_movie_ended(string client)
+    {
+        using var d = TestDisc.Open();
+        if (d is null) return;
+        var (s, _) = await d.StartAsync(skipWarnings: true, client: client);
+        await using var _s = s;
+        var st = await s.ButtonAsync(1, true, null);
+        Assert.Equal("play", st.Mode);
+        st = await s.EndedAsync(FakeBridge.ItemOf(1));
+        // the title's end command is "CallSS VTSM menu 7" (dvdauthor's "call menu" = the chapter menu): Scenes
+        Assert.Equal("vtsm-1-1-2", st.Menu!.ClipId);
+        st = await s.ButtonAsync(4, true, null); // Scenes "back", straight away while the clip is at its start
+        Assert.Equal("vtsm-1-1-1", st.Menu!.ClipId);
+        st = await s.ButtonAsync(4, true, null); // root "extras"
+        Assert.Equal("play", st.Mode);
+        Assert.Equal(2, st.Play!.Ttn);
+    }
+
     [Fact]
     public async Task Extras_button_plays_the_extra_title()
     {
