@@ -68,19 +68,28 @@ test('Disc menu: warning, root menu with highlights, keys, play, Menu key, resum
     await page.waitForFunction(() => window.DvdMenus.lastState.Menu && window.DvdMenus.lastState.Menu.Highlighted === 1);
 
     // Play: the server hands the movie to this browser's Jellyfin player
+    // Playwright's Linux WebKit has no H.264 decoder: Jellyfin's player opens and streams, then fails to decode
+    // (normal Play fails the same way there). WebKit checks the hand-off; Chrome checks real playback.
+    const decodes = browserName !== 'webkit';
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => {
+    await page.waitForFunction((decodes) => {
         const v = document.querySelector('video.htmlvideoplayer');
-        return v && v.currentTime > 1 && !v.paused;
-    }, null, { timeout: 60_000 });
-    await expect(page.locator('.dvdm-root')).toBeHidden();
-    expect(await mode(page)).toBe('play');
+        return v && (!decodes || (v.currentTime > 1 && !v.paused));
+    }, decodes, { timeout: 60_000 });
+    if (decodes) {
+        await expect(page.locator('.dvdm-root')).toBeHidden();
+        expect(await mode(page)).toBe('play');
 
-    // M: back to the disc menu, the movie stops
-    await page.keyboard.press('m');
-    await page.waitForFunction(() => window.DvdMenus.lastState.Mode === 'menu', null, { timeout: 30_000 });
-    await expect(page.locator('.dvdm-root')).toBeVisible();
-    await page.waitForFunction(() => !document.querySelector('video.htmlvideoplayer'), null, { timeout: 30_000 });
+        // M: back to the disc menu, the movie stops
+        await page.keyboard.press('m');
+        await page.waitForFunction(() => window.DvdMenus.lastState.Mode === 'menu', null, { timeout: 30_000 });
+        await expect(page.locator('.dvdm-root')).toBeVisible();
+        await page.waitForFunction(() => !document.querySelector('video.htmlvideoplayer'), null, { timeout: 30_000 });
+    } else {
+        // the player gives up and reports "stopped": the disc goes back to its menu like a Stop on a player
+        await page.waitForFunction(() => window.DvdMenus.lastState.Mode === 'menu', null, { timeout: 60_000 });
+        await expect(page.locator('.dvdm-root')).toBeVisible();
+    }
 
     // Extras (button 4): a short title; at its end the disc goes back to the menu
     await waitForHeldRootMenu(page);
