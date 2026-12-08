@@ -205,7 +205,11 @@ public sealed class Pipeline
                 _log($"title {t.Ttn} ({t.Kind}, {dur / 90000.0 / 60:0.0} min): remux");
                 var srcProbe = await _tools.ProbeAsync(Tools.DvdInput(src.DiscPath, title: t.Ttn), ct);
                 var tmp = outFile + ".tmp.mkv";
-                await _tools.RunAsync(_tools.Ffmpeg, Tools.TitleRemux(src.DiscPath, t.Ttn, tmp), ct);
+                var segments = TitleMapper.Segments(vts, t.VtsTtn);
+                if (segments.Count == 1)
+                    await _tools.RunAsync(_tools.Ffmpeg, Tools.TitleRemux(src.DiscPath, t.Ttn, tmp), ct);
+                else
+                    await RemuxInPiecesAsync(src, t.Ttn, segments, chapters, dur, pal, tmp, ct);
                 if (_o.Hevc)
                 {
                     _log($"title {t.Ttn}: HEVC (QSV)");
@@ -410,5 +414,31 @@ public sealed class Pipeline
             _log($"  title {t.Ttn,2} vts {t.Vts} ttn {t.VtsTtn}  {t.Duration / 90000.0 / 60,6:0.0} min  {t.Kind,-7}  -> {t.File}");
         _log($"  {p.Menus.Count} menu PGCs");
         foreach (var n in p.Notes) _log("  note: " + n);
+    }
+
+    /// <summary>A title with stills inside: each still-free chapter range on its own, checked, then joined.</summary>
+    private async Task RemuxInPiecesAsync(DvdSource src, int ttn, IReadOnlyList<(int First, int Last)> segments,
+        IReadOnlyList<ManifestChapter> chapters, long duration, bool pal, string output, CancellationToken ct)
+    {
+        _log($"title {ttn}: stills inside, remuxing {segments.Count} pieces ({string.Join(", ", segments.Select(x => $"ch {x.First}-{x.Last}"))})");
+        var pieces = new List<string>();
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var (first, last) = segments[i];
+            var piece = $"{output}.p{i + 1}.mkv";
+            await _tools.RunAsync(_tools.Ffmpeg, Tools.TitleRemux(src.DiscPath, ttn, piece, (first, last)), ct);
+            var expect = (last < chapters.Count ? chapters[last].MkvTime : duration) - chapters[first - 1].MkvTime;
+            var probe = await _tools.ProbeAsync(new[] { "-i", piece }, ct);
+            if (probe.Duration90k > 0 && Math.Abs(probe.Duration90k - expect) > 90000)
+                throw new MapException($"title {ttn} chapters {first}-{last}: the piece lasts {probe.Duration90k / 90000.0:0.00} s, " +
+                                       $"the disc {expect / 90000.0:0.00} s (a still in the middle of a chapter?)");
+            pieces.Add(piece);
+        }
+        var list = output + ".concat.txt";
+        var meta = output + ".chapters.txt";
+        File.WriteAllText(list, Tools.ConcatList(pieces));
+        File.WriteAllText(meta, TitleMapper.FfMetadata(chapters, duration));
+        await _tools.RunAsync(_tools.Ffmpeg, Tools.JoinPieces(list, meta, output), ct);
+        foreach (var f in pieces.Append(list).Append(meta)) File.Delete(f);
     }
 }

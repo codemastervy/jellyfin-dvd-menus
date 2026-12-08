@@ -55,6 +55,49 @@ public static class TitleMapper
         return (cells, chapters, mkv);
     }
 
+    /// <summary>
+    /// Chapter (PTT) ranges to remux separately. FFmpeg's dvdvideo demuxer ends a title at the first still inside it
+    /// (a still cell or a PGC still before the title's end), so a title is cut after every chapter that ends in one
+    /// and the pieces are joined again. A still in the middle of a chapter can't be cut around: Verify then fails.
+    /// </summary>
+    public static IReadOnlyList<(int First, int Last)> Segments(VtsIfo vts, int vtsTtn)
+    {
+        var parts = vts.Parts[vtsTtn - 1];
+        var ranges = new List<(int, int)>();
+        var first = 1;
+        for (var k = 1; k <= parts.Count; k++)
+        {
+            if (k == parts.Count) break;
+            var (pgcn, pgn) = (parts[k - 1].Pgcn, parts[k - 1].Pgn);
+            var pgc = PgcOf(vts, pgcn);
+            var firstCell = pgc.ProgramMap[pgn - 1] - 1;
+            var lastProgram = pgn == pgc.ProgramMap.Length;
+            var endCell = lastProgram ? pgc.Cells.Count : pgc.ProgramMap[pgn] - 1; // exclusive
+            var still = Enumerable.Range(firstCell, Math.Max(0, endCell - firstCell)).Any(i => Plays(pgc.Cells[i]) && pgc.Cells[i].StillTime > 0)
+                        || (lastProgram && pgc.StillTime > 0);
+            if (still)
+            {
+                ranges.Add((first, k));
+                first = k + 1;
+            }
+        }
+        ranges.Add((first, parts.Count));
+        return ranges;
+    }
+
+    /// <summary>FFmpeg metadata file with the disc's chapter marks (90 kHz timebase).</summary>
+    public static string FfMetadata(IReadOnlyList<ManifestChapter> chapters, long duration)
+    {
+        var sb = new System.Text.StringBuilder(";FFMETADATA1\n");
+        for (var i = 0; i < chapters.Count; i++)
+        {
+            var end = i + 1 < chapters.Count ? chapters[i + 1].MkvTime : duration;
+            sb.Append(System.Globalization.CultureInfo.InvariantCulture,
+                $"[CHAPTER]\nTIMEBASE=1/90000\nSTART={chapters[i].MkvTime}\nEND={end}\ntitle=Chapter {i + 1}\n");
+        }
+        return sb.ToString();
+    }
+
     /// <summary>Checks ffmpeg's chapter times against the IFO; returns problems (empty = ok).</summary>
     public static List<string> Verify(IReadOnlyList<ManifestChapter> expected, ProbeResult mkv, long duration, bool pal)
     {

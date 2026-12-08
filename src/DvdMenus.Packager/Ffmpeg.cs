@@ -76,10 +76,13 @@ public sealed class Tools
 
     // ------------------------------------------------------------------ argument builders (unit tested)
 
-    public static List<string> DvdInput(string disc, int? title = null, (int Lu, int Vts, int Pgc)? menu = null, bool preindex = false)
+    public static List<string> DvdInput(string disc, int? title = null, (int Lu, int Vts, int Pgc)? menu = null, bool preindex = false,
+        (int First, int Last)? chapters = null)
     {
         var a = new List<string> { "-hide_banner", "-nostdin", "-y", "-f", "dvdvideo" };
         if (title is int t) a.AddRange(new[] { "-title", t.ToString(CultureInfo.InvariantCulture), "-angle", "1", "-trim", "0" });
+        if (chapters is var (first, last))
+            a.AddRange(new[] { "-chapter_start", first.ToString(CultureInfo.InvariantCulture), "-chapter_end", last.ToString(CultureInfo.InvariantCulture) });
         if (menu is var (lu, vts, pgc))
             a.AddRange(new[] { "-menu", "1", "-menu_lu", lu.ToString(CultureInfo.InvariantCulture), "-menu_vts", vts.ToString(CultureInfo.InvariantCulture),
                                "-pgc", pgc.ToString(CultureInfo.InvariantCulture), "-pg", "1" });
@@ -89,12 +92,23 @@ public sealed class Tools
     }
 
     /// <summary>Lossless title remux: every stream, chapters, languages from the disc.</summary>
-    public static List<string> TitleRemux(string disc, int ttn, string output)
+    public static List<string> TitleRemux(string disc, int ttn, string output, (int First, int Last)? chapters = null)
     {
-        var a = DvdInput(disc, title: ttn, preindex: true);
+        var a = DvdInput(disc, title: ttn, preindex: true, chapters: chapters);
         a.AddRange(new[] { "-map", "0", "-c", "copy", "-map_chapters", "0", "-f", "matroska", output });
         return a;
     }
+
+    /// <summary>Joins title pieces losslessly (concat demuxer) and writes the disc's chapter marks.</summary>
+    public static List<string> JoinPieces(string list, string metadata, string output) => new()
+    {
+        "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", list, "-f", "ffmetadata", "-i", metadata,
+        "-map", "0", "-map_metadata", "0", "-map_chapters", "1", "-c", "copy", "-f", "matroska", output,
+    };
+
+    /// <summary>A concat demuxer list; paths are the packager's own work files, quoted for the concat syntax.</summary>
+    public static string ConcatList(IEnumerable<string> files) =>
+        "ffconcat version 1.0\n" + string.Concat(files.Select(f => "file '" + f.Replace("'", "'\\''", StringComparison.Ordinal) + "'\n"));
 
     /// <summary>A menu PGC as H.264/AAC MP4 with a key frame at every cell start.</summary>
     public static List<string> MenuH264(string disc, int lu, int vts, int pgc, IReadOnlyList<long> cellStarts90k, bool hasAudio, string output)

@@ -242,3 +242,8 @@ overlays/<pgc>/<hli>/<mode>/b<NN>-sel.png, b<NN>-act.png   button crops recolour
 | TV: disc titles in whatever player is set | Always the built-in player | Only it reports positions back |
 | Fuzzing in CI (libFuzzer, SharpFuzz) | Not built yet: the parsers have hostile-input unit tests, the host has the instruction/block limit and the sandbox tests | Time; listed as open work in README |
 | Release workflow, Pages manifest, ghcr publish, Dependabot, weekly rebuild | See README › Updates (workflows in .github/) | |
+- **Titles with stills inside** (found with the "complex" test disc): FFmpeg 8.1's dvdvideo demuxer ends a title
+  at its first still. The packager remuxes such titles in chapter ranges cut after each still
+  (`-chapter_start/-chapter_end`), checks each piece's length against the IFO, and joins them with the concat
+  demuxer plus an ffmetadata file holding the disc's chapter marks. The MKV has no hold at the still; the session
+  ends the still when the movie passes it (VM.md). A still in the middle of a chapter fails the package clearly.
