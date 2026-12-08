@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "5b8f0d7e-2a41-4c39-9d0e-7c1f3e6a9b24",
+    "versions": [
+      {
+        "version": "1.0.0.0",
+        "changelog": "First release.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/codemastervy/jellyfin-dvd-menus/releases/download/v1.0.0/dvd-menus_1.0.0.0.zip",
+        "checksum": "eeeffa1b045b3a578b5382239ccd1730",
+        "timestamp": "2026-12-08T07:13:28Z"
+      }
+    ],
+    "name": "DVD Menus",
+    "description": "Plays the disc's own menus (video, music, highlights, navigation) for DVDs packaged with dvd-packager, in jellyfin-web, the iOS/Android apps and the Home Media TV app. The disc logic is libdvdnav, in a sandboxed helper (linux-x64). Titles play as normal MKVs; normal Play is unchanged. Needs File Transformation for the web app.",
+    "overview": "Ripped DVDs keep their original disc menus (unofficial, not affiliated with the Jellyfin project)",
+    "owner": "codemastervy",
+    "category": "General"
+  }
+]
