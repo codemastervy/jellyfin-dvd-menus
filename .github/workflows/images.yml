@@ -44,6 +44,7 @@ jobs:
           push: true
           pull: true
           provenance: false
+          cache-from: type=gha,scope=${{ matrix.image.name }}
           tags: |
             ${{ env.IMAGE }}:latest
             ${{ env.IMAGE }}:sha-${{ github.event.workflow_run.head_sha }}
