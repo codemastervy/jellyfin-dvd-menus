@@ -52,17 +52,65 @@ public sealed class HostClient : IAsyncDisposable, IDisposable
     private readonly Process _p;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly StringBuilder _stderr = new();
-    private bool _dead;
+    private readonly LineReader _stdout;
+    private volatile bool _dead;
 
     private HostClient(Process p)
     {
         _p = p;
-        p.ErrorDataReceived += (_, e) =>
+        _stdout = new LineReader(p.StandardOutput);
+        _ = DrainErrorsAsync(p.StandardError);
+    }
+
+    /// <summary>Keeps the first 8 KB of the helper's log and reads the rest away, so it never blocks and never fills memory.</summary>
+    private async Task DrainErrorsAsync(StreamReader err)
+    {
+        var buf = new char[1024];
+        try
         {
-            if (e.Data is null) return;
-            lock (_stderr) if (_stderr.Length < 8192) _stderr.AppendLine(e.Data);
-        };
-        p.BeginErrorReadLine();
+            int n;
+            while ((n = await err.ReadAsync(buf.AsMemory()).ConfigureAwait(false)) > 0)
+                lock (_stderr) _stderr.Append(buf, 0, Math.Min(n, Math.Max(0, 8192 - _stderr.Length)));
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
+    }
+
+    /// <summary>Reads lines of a limited length: the helper handles hostile discs, so its output is not trusted either.</summary>
+    internal sealed class LineReader
+    {
+        public const int MaxLine = 1 << 20;
+        private readonly TextReader _r;
+        private readonly char[] _buf = new char[8192];
+        private int _pos, _len;
+
+        public LineReader(TextReader r) => _r = r;
+
+        /// <summary>The next line, null at the end; throws HostException when it is longer than <see cref="MaxLine"/>.</summary>
+        public async ValueTask<string?> ReadLineAsync(CancellationToken ct)
+        {
+            StringBuilder? sb = null;
+            while (true)
+            {
+                if (_pos == _len)
+                {
+                    _pos = 0;
+                    _len = await _r.ReadAsync(_buf.AsMemory(), ct).ConfigureAwait(false);
+                    if (_len <= 0)
+                    {
+                        _len = 0;
+                        return sb?.ToString();
+                    }
+                }
+                var span = _buf.AsSpan(_pos, _len - _pos);
+                var nl = span.IndexOf('\n');
+                var part = nl < 0 ? span : span[..nl];
+                if ((sb?.Length ?? 0) + part.Length > MaxLine) throw new HostException("reply too large");
+                _pos += nl < 0 ? part.Length : nl + 1;
+                if (nl >= 0 && sb is null) return part.ToString();
+                (sb ??= new StringBuilder()).Append(part);
+                if (nl >= 0) return sb.ToString();
+            }
+        }
     }
 
     public string StdErr { get { lock (_stderr) return _stderr.ToString(); } }
@@ -93,8 +141,10 @@ public sealed class HostClient : IAsyncDisposable, IDisposable
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment.Clear();
         psi.Environment["PATH"] = "/usr/bin:/bin";
-        var p = Process.Start(psi) ?? throw new HostException("could not start dvdnav-host");
-        return new HostClient(p) { Timeout = o.RequestTimeout };
+        Process? p;
+        try { p = Process.Start(psi); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { throw new HostException("could not start dvdnav-host: " + e.Message); }
+        return new HostClient(p ?? throw new HostException("could not start dvdnav-host")) { Timeout = o.RequestTimeout };
     }
 
     public TimeSpan Timeout { get; init; }
@@ -113,7 +163,12 @@ public sealed class HostClient : IAsyncDisposable, IDisposable
             {
                 await _p.StandardInput.WriteLineAsync(command.AsMemory(), cts.Token).ConfigureAwait(false);
                 await _p.StandardInput.FlushAsync(cts.Token).ConfigureAwait(false);
-                line = await _p.StandardOutput.ReadLineAsync(cts.Token).ConfigureAwait(false);
+                line = await _stdout.ReadLineAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (HostException)
+            {
+                Kill();
+                throw;
             }
             catch (Exception e) when (e is OperationCanceledException or IOException)
             {
@@ -125,7 +180,6 @@ public sealed class HostClient : IAsyncDisposable, IDisposable
                 Kill();
                 throw new HostException("dvdnav-host ended: " + Tail());
             }
-            if (line.Length > 1 << 20) { Kill(); throw new HostException("reply too large"); }
             return Parse(line);
         }
         finally { _lock.Release(); }

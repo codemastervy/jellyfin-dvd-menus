@@ -147,6 +147,66 @@ public sealed class Pipeline
 
     // ------------------------------------------------------------------ convert
 
+    /// <summary>The disc packaged in a movie folder, or null when there is none (or its .dvdmenu is broken).</summary>
+    internal static string? PackagedDisc(string library, string name)
+    {
+        var sidecar = Path.Combine(library, name, name + ".dvdmenu");
+        if (!File.Exists(sidecar)) return null;
+        try
+        {
+            using var a = SidecarArchive.Open(sidecar);
+            return Manifest.Parse(a.ReadAll("manifest.json"), a).DiscId;
+        }
+        catch (SidecarFormatException) { return ""; }
+    }
+
+    /// <summary>
+    /// The name to package a disc under when nobody is there to choose one: box sets and seasons give every disc the same
+    /// title, so the second one becomes "Show (2005) - Disc 2". A disc that is already there keeps its name.
+    /// </summary>
+    public static string FreeName(string library, string name, string discId)
+    {
+        name = SafeName(name);
+        if (name.Length > 100) name = name[..100].Trim(); // room for the suffix within SafeName's limit
+        for (var n = 1; n <= 99; n++)
+        {
+            var candidate = n == 1 ? name : SafeName($"{name} - Disc {n}");
+            if (PackagedDisc(library, candidate) is not { } id || id == discId) return candidate;
+        }
+        throw new ToolException($"99 discs are already called \"{name}\"");
+    }
+
+    /// <summary>What the movie folder already has that this disc would overwrite.</summary>
+    internal static IReadOnlyList<string> Conflicts(string target, IEnumerable<string> files) =>
+        files.Select(f => Path.Combine(target, f)).Where(File.Exists).ToList();
+
+    /// <summary>Bytes that must be free: the titles once more (MKV), plus the menus.</summary>
+    internal static long SpaceNeeded(DvdSource src) => src.Files.Sum(src.Length) / 20 * 21 + 64L * 1024 * 1024;
+
+    private static long? FreeSpace(string folder)
+    {
+        try { return new DriveInfo(Path.GetFullPath(folder)).AvailableFreeSpace; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    /// <summary>Everything that would only fail after hours of work is checked first.</summary>
+    private void Preflight(DvdSource src, Plan plan, string target, string work)
+    {
+        if (!Directory.Exists(_o.Library)) throw new ToolException($"the library folder {_o.Library} does not exist");
+        if (!_o.Force)
+        {
+            var there = Conflicts(target, plan.Titles.Select(t => t.File).Append(plan.Name + ".dvdmenu"));
+            if (there.Count > 0) throw new ToolException($"already in the library: {string.Join(", ", there)}; use --force to replace");
+        }
+        var need = SpaceNeeded(src);
+        // finished titles in the work folder were paid for by an earlier run
+        var have = Directory.EnumerateFiles(work, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
+        if (FreeSpace(work) is long w && w + have < need)
+            throw new ToolException($"not enough space in {_o.Work}: {w >> 20} MB free, about {need >> 20} MB needed");
+        if (FreeSpace(_o.Library) is long l && l + have < need)
+            throw new ToolException($"not enough space in {_o.Library}: {l >> 20} MB free, about {need >> 20} MB needed");
+    }
+
     private string OptionsHash() => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
         $"{Version}|{_o.Hevc}|{_o.HevcQuality}|{_o.Mpeg2Clips}|{_o.MinTitle90k}")))[..16];
 
@@ -183,6 +243,7 @@ public sealed class Pipeline
         var plan = MakePlan(src, nav);
         PrintPlan(plan);
         if (_o.DryRun) return 0;
+        Preflight(src, plan, target, work);
         if (!await _tools.HasDvdVideoAsync(ct)) throw new ToolException($"{_tools.Ffmpeg} has no dvdvideo demuxer (needs libdvdnav)");
 
         var vmg = (VmgIfo)IfoFile.Parse(src.ReadAll("VIDEO_TS.IFO"));
@@ -383,11 +444,13 @@ public sealed class Pipeline
         // movie folder exists (an earlier rip): the sidecar goes last, so a half-placed folder never advertises menus
         var all = Directory.EnumerateFiles(staged, "*", SearchOption.AllDirectories)
             .OrderBy(f => f.EndsWith(".dvdmenu", StringComparison.Ordinal) ? 1 : 0).ToList();
+        // all or nothing: look before the first file is moved
+        if (!_o.Force && Conflicts(target, all.Select(f => Path.GetRelativePath(staged, f))) is { Count: > 0 } there)
+            throw new ToolException($"{string.Join(", ", there)} already exists; use --force to replace it");
         foreach (var f in all)
         {
             var rel = Path.GetRelativePath(staged, f);
             var to = Path.Combine(target, rel);
-            if (File.Exists(to) && !_o.Force) throw new ToolException($"{to} already exists; use --force to replace it");
             Directory.CreateDirectory(Path.GetDirectoryName(to)!);
             File.Move(f, to, true);
         }
@@ -406,7 +469,7 @@ public sealed class Pipeline
             using var res = await http.SendAsync(req, ct);
             _log(res.IsSuccessStatusCode ? "Jellyfin scan requested" : $"Jellyfin scan request failed: {(int)res.StatusCode}");
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or UriFormatException)
+        catch (Exception e) when (e is not OutOfMemoryException) // the movie is in place already: a wrong URL must not fail it
         {
             _log("Jellyfin scan request failed: " + e.Message);
         }

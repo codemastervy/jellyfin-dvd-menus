@@ -40,5 +40,7 @@ int  eng_menu(engine *e, const char *which);      /* root/title/audio/sub/chapte
 int  eng_still_done(engine *e);
 /* Writes the state as one JSON line into out (cap bytes). Returns length. */
 int  eng_state_json(engine *e, char *out, int cap);
+/* Makes a string safe to put between quotes in a JSON line (in place). */
+void eng_json_safe(char *s);
 
 #endif

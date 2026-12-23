@@ -184,19 +184,22 @@ public sealed class DiscSession : IAsyncDisposable
     public async Task<StateDto> WaitAsync(long since, TimeSpan wait, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + wait;
-        while (Current.Version <= since && !Ended)
+        while (true)
         {
+            // take the signal before looking at the state: a change in between then completes the task already held
+            var changed = Volatile.Read(ref _changed);
+            if (Current.Version > since || Ended) break;
             var left = deadline - DateTime.UtcNow;
             if (left <= TimeSpan.Zero) break;
-            try { await _changed.Task.WaitAsync(left, ct).ConfigureAwait(false); }
+            try { await changed.Task.WaitAsync(left, ct).ConfigureAwait(false); }
             catch (TimeoutException) { break; }
         }
         return Current;
     }
 
-    private async Task<StateDto> Locked(Func<Task> f)
+    private async Task<StateDto> Locked(Func<Task> f, bool touch = true)
     {
-        Touch();
+        if (touch) Touch();
         await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -349,7 +352,7 @@ public sealed class DiscSession : IAsyncDisposable
         if (pgcTime <= Host.Time) return;
         await AdvanceInTitleAsync(pgcTime).ConfigureAwait(false);
         await SettleAsync(true).ConfigureAwait(false);
-    });
+    }, touch: false); // the server's own guess is no sign that the viewer is still there
 
     /// <summary>Next MKV sync point after the last report (90 kHz), for the prediction timer.</summary>
     public long? NextSyncPoint()

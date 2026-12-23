@@ -39,8 +39,17 @@ static void begin(engine *e) {
     e->error[0] = 0;
 }
 
+void eng_json_safe(char *s) {
+    for (; *s; s++) {
+        if (*s == '"') *s = '\'';
+        else if (*s == '\\') *s = '/';
+        else if ((unsigned char)*s < 0x20 || (unsigned char)*s > 0x7e) *s = ' ';
+    }
+}
+
 static void set_error(engine *e, const char *msg) {
     snprintf(e->error, sizeof e->error, "%s", msg);
+    eng_json_safe(e->error);
     e->phase = PH_ERROR;
 }
 

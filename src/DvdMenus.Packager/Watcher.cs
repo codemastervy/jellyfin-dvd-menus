@@ -26,22 +26,26 @@ public sealed class Watcher
         _log = log;
     }
 
-    private sealed record Job(string? Title, string? Year, string? Label);
+    private static string? Text(JsonElement job, string name) =>
+        job.TryGetProperty(name, out var v) ? v.ValueKind switch { JsonValueKind.String => v.GetString(), JsonValueKind.Number => v.GetRawText(), _ => null } : null;
 
     /// <summary>"Title (Year)" from ARM's job.json, else the folder name without its "-jobid" suffix.</summary>
     public static string NameFor(string folder)
     {
         var job = Path.Combine(folder, "job.json");
-        if (File.Exists(job) && new FileInfo(job).Length < 65536)
+        try
         {
-            try
+            if (File.Exists(job) && new FileInfo(job).Length < 65536)
             {
-                var j = JsonSerializer.Deserialize<Job>(File.ReadAllText(job), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                if (!string.IsNullOrWhiteSpace(j?.Title))
-                    return Pipeline.SafeName(string.IsNullOrWhiteSpace(j.Year) || j.Year == "0000" ? j.Title : $"{j.Title} ({j.Year})");
+                using var doc = JsonDocument.Parse(File.ReadAllText(job));
+                if (doc.RootElement.ValueKind == JsonValueKind.Object && Text(doc.RootElement, "title") is { } title && !string.IsNullOrWhiteSpace(title))
+                {
+                    var year = Text(doc.RootElement, "year");
+                    return Pipeline.SafeName(string.IsNullOrWhiteSpace(year) || year is "0000" or "0" ? title : $"{title} ({year})");
+                }
             }
-            catch (JsonException) { }
         }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { }
         var n = Path.GetFileName(folder);
         var dash = n.LastIndexOf('-');
         if (dash > 0 && n[(dash + 1)..].All(char.IsAsciiLetterOrDigit)) n = n[..dash];
@@ -56,15 +60,16 @@ public sealed class Watcher
         _log($"watching {_inbox} every {_interval.TotalSeconds:0} s");
         while (!ct.IsCancellationRequested)
         {
-            foreach (var dir in Directory.Exists(_inbox) ? Directory.EnumerateDirectories(_inbox).Order(StringComparer.Ordinal).ToList() : new List<string>())
+            foreach (var dir in Inbox())
             {
                 if (ct.IsCancellationRequested) break;
                 var leaf = Path.GetFileName(dir);
-                if (leaf.StartsWith('.')) continue;
-                var name = NameFor(dir);
-                _log($"new backup: {leaf} -> \"{name}\"");
+                if (leaf.StartsWith('.') || _skip.Contains(leaf)) continue;
                 try
                 {
+                    string name;
+                    using (var src = DvdSource.FromPath(dir)) name = Pipeline.FreeName(_library, NameFor(dir), src.DiscId());
+                    _log($"new backup: {leaf} -> \"{name}\"");
                     var o = new PackagerOptions { Source = dir, Library = _library, Name = name, Hevc = Hevc, Work = Work };
                     await new Pipeline(o, _tools, _log).ConvertAsync(ct);
                     if (DeleteSourceWhenDone) Directory.Delete(dir, true);
@@ -74,7 +79,12 @@ public sealed class Watcher
                         MoveDir(dir, Path.Combine(done, leaf));
                     }
                 }
-                catch (Exception e) when (e is not OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    _log($"stopped during {leaf}: it stays in the inbox and continues at the next start");
+                    return;
+                }
+                catch (Exception e)
                 {
                     _log($"FAILED {leaf}: {e.Message}");
                     Directory.CreateDirectory(failed);
@@ -88,12 +98,34 @@ public sealed class Watcher
                     {
                         // never retry it in a loop: mark it so the next scans skip it
                         _log($"could not move {leaf} to failed: {io.Message}");
-                        try { Directory.Move(dir, Path.Combine(Path.GetDirectoryName(dir)!, "." + leaf + ".failed")); } catch (IOException) { }
+                        try { Directory.Move(dir, Path.Combine(Path.GetDirectoryName(dir)!, "." + leaf + ".failed")); }
+                        catch (Exception again) when (again is IOException or UnauthorizedAccessException) { _skip.Add(leaf); }
                     }
                 }
             }
             if (once) return;
             try { await Task.Delay(_interval, ct); } catch (OperationCanceledException) { return; }
+        }
+    }
+
+    private readonly HashSet<string> _skip = new(StringComparer.Ordinal);
+    private bool _inboxLost;
+
+    /// <summary>The folders waiting. A share that is away for a while is reported once, not fatal.</summary>
+    private List<string> Inbox()
+    {
+        try
+        {
+            var l = Directory.EnumerateDirectories(_inbox).Order(StringComparer.Ordinal).ToList();
+            if (_inboxLost) _log($"{_inbox} is back");
+            _inboxLost = false;
+            return l;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (!_inboxLost) _log($"cannot read {_inbox} ({e.Message}); trying again every {_interval.TotalSeconds:0} s");
+            _inboxLost = true;
+            return new List<string>();
         }
     }
 

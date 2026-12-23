@@ -33,7 +33,8 @@
     <div class="verticalSection">
         <h3 class="sectionTitle">Status</h3>
         <p id="dmStatus" class="dm-note">Loading…</p>
-        <h4>Discs</h4>
+        <button is="emby-button" type="button" id="dmRefresh" class="raised"><span>Check again</span></button>
+        <h4 id="dmDiscsTitle">Discs</h4>
         <div id="dmDiscs" class="dm-note">Loading…</div>
     </div>
     <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
@@ -44,31 +45,39 @@
 (function () {
     var pluginId = '5b8f0d7e-2a41-4c39-9d0e-7c1f3e6a9b24';
     var page = document.querySelector('#DvdMenusPage');
-    var config = null;
     function $(id) { return page.querySelector('#' + id); }
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
     function loadStatus() {
+        $('dmStatus').textContent = 'Loading…';
         ApiClient.getJSON(ApiClient.getUrl('DvdMenus/Discs')).then(function (s) {
+            var discs = (s.Discs || []).slice();
+            var bad = function (d) { return !d.Ok || (d.MissingTitles || []).length > 0; };
+            // problems first, then by name
+            discs.sort(function (a, b) { return (bad(b) - bad(a)) || String(a.Name).localeCompare(String(b.Name)); });
+            var problems = discs.filter(bad).length;
+            $('dmDiscsTitle').textContent = 'Discs (' + discs.length + (problems ? ', ' + problems + ' with problems' : '') + ')';
             $('dmStatus').innerHTML = [
                 'Helper: ' + esc(s.Helper) + (s.Sandbox ? ' (sandboxed)' : ' <span class="dm-warn">(sandbox off)</span>') + '.',
                 'Web app: ' + esc(s.WebInjection) + '.',
                 (s.Sessions || []).length + ' disc menu(s) open.',
                 'Version ' + esc(s.Version) + '.'
             ].join(' ');
-            var rows = (s.Discs || []).map(function (d) {
+            var rows = discs.map(function (d) {
                 return '<tr><td>' + esc(d.Name) + '</td><td>' + (d.Ok ? 'OK' : '<span class="dm-warn">' + esc(d.Error) + '</span>') + '</td><td>' +
                     esc(d.Standard || '') + '</td><td>' + d.Titles + '</td><td>' + d.Menus + '</td><td>' +
                     esc((d.MissingTitles || []).join(', ')) + '</td></tr>';
             });
             $('dmDiscs').innerHTML = rows.length ? '<table><thead><tr><th>Movie</th><th>Menu file</th><th>Standard</th><th>Titles</th><th>Menus</th><th>Missing files</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' : 'No discs with menus found yet.';
-        }, function () { $('dmStatus').textContent = 'Could not load the status.'; });
+        }, function () {
+            $('dmStatus').textContent = 'Could not load the status.';
+            $('dmDiscs').textContent = '';
+        });
     }
 
     page.addEventListener('viewshow', function () {
         Dashboard.showLoadingMsg();
         ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-            config = c;
             $('dmEnabled').checked = !!c.Enabled;
             $('dmDefault').checked = !!c.DefaultToMenu;
             $('dmSkip').checked = !!c.SkipWarnings;
@@ -81,22 +90,37 @@
         loadStatus();
     });
 
+    $('dmRefresh').addEventListener('click', loadStatus);
+
     $('DvdMenusForm').addEventListener('submit', function (e) {
         e.preventDefault();
+        Dashboard.showLoadingMsg();
+        // read it again first: saving the copy from when the page opened would undo what users chose since
+        ApiClient.getPluginConfiguration(pluginId).then(save, function () {
+            Dashboard.hideLoadingMsg();
+            Dashboard.alert('The settings could not be saved. Is the server still running?');
+        });
+        return false;
+    });
+
+    function num(id, fallback) {
+        var el = $(id), v = Math.round(+el.value) || fallback;
+        return Math.min(+el.max, Math.max(+el.min, v));
+    }
+
+    function save(config) {
         config.Enabled = $('dmEnabled').checked;
         config.DefaultToMenu = $('dmDefault').checked;
         config.SkipWarnings = $('dmSkip').checked;
-        config.MaxSessionsPerUser = +$('dmPerUser').value || 2;
-        config.MaxSessions = +$('dmTotal').value || 8;
-        config.MenuIdleMinutes = +$('dmMenuIdle').value || 15;
-        config.PlayIdleHours = +$('dmPlayIdle').value || 6;
-        Dashboard.showLoadingMsg();
+        config.MaxSessionsPerUser = num('dmPerUser', 2);
+        config.MaxSessions = num('dmTotal', 8);
+        config.MenuIdleMinutes = num('dmMenuIdle', 15);
+        config.PlayIdleHours = num('dmPlayIdle', 6);
         ApiClient.updatePluginConfiguration(pluginId, config).then(function (r) {
             Dashboard.processPluginConfigurationUpdateResult(r);
             loadStatus();
         });
-        return false;
-    });
+    }
 })();
 </script>
 </div>

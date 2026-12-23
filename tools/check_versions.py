@@ -24,6 +24,12 @@ def latest_in_listing(url, name, ext):
     return max(found, key=vtuple) if found else None
 
 
+def latest_folder(url):
+    """VideoLAN keeps each release in its own folder (7.1.1/); only the oldest ones are files next to them."""
+    found = re.findall(r'href="(\d+(?:\.\d+)+)/"', get(url))
+    return max(found, key=vtuple) if found else None
+
+
 def pinned():
     out = {}
     with open(os.path.join(ROOT, "native", "versions.lock"), encoding="utf-8") as f:
@@ -41,8 +47,8 @@ def main():
     p = pinned()
     rows = []
     checks = [
-        ("libdvdnav", lambda: latest_in_listing("https://download.videolan.org/pub/videolan/libdvdnav/", "libdvdnav", ".tar.xz")),
-        ("libdvdread", lambda: latest_in_listing("https://download.videolan.org/pub/videolan/libdvdread/", "libdvdread", ".tar.xz")),
+        ("libdvdnav", lambda: latest_folder("https://download.videolan.org/pub/videolan/libdvdnav/")),
+        ("libdvdread", lambda: latest_folder("https://download.videolan.org/pub/videolan/libdvdread/")),
         ("ffmpeg", lambda: latest_in_listing("https://ffmpeg.org/releases/", "ffmpeg", ".tar.xz")),
         ("arm", lambda: json.loads(get("https://api.github.com/repos/automatic-ripping-machine/automatic-ripping-machine/releases/latest"))["tag_name"].lstrip("v")),
         ("jellyfin", lambda: json.loads(get("https://api.github.com/repos/jellyfin/jellyfin/releases/latest"))["tag_name"].lstrip("v")),

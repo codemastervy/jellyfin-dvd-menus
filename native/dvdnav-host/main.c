@@ -54,8 +54,12 @@ static void out(const char *fmt, ...) {
     write_all(1, buf, (size_t)n);
 }
 
+/* Error texts can quote names from the disc: keep them from breaking the JSON line. */
 static void die(const char *what, const char *detail) {
-    out("{\"r\":-1,\"fatal\":\"%s\",\"detail\":\"%s\"}", what, detail ? detail : "");
+    char d[256];
+    snprintf(d, sizeof d, "%s", detail ? detail : "");
+    eng_json_safe(d);
+    out("{\"r\":-1,\"fatal\":\"%s\",\"detail\":\"%s\"}", what, d);
     exit(2);
 }
 
@@ -81,9 +85,7 @@ static dvdnav_t *open_sidecar(const char *path, int sandbox) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) die("open", strerror(errno));
     const char *err = NULL;
-    if (zv_open_fd(&g_zip, fd, &err) != 0) die("zip", err);
-    void *fs = zv_make_filesystem(&g_zip);
-    if (!fs) die("oom", NULL);
+    /* The file is hostile: from here on nothing of it is parsed outside the sandbox and its memory/CPU limits. */
     if (sandbox) {
         sandbox_opts o = { .mem_bytes = 256ull << 20, .cpu_seconds = 600,
                            .debug_trap = getenv("DVDNAV_HOST_DEBUG_SECCOMP") != NULL,
@@ -93,6 +95,9 @@ static dvdnav_t *open_sidecar(const char *path, int sandbox) {
         };
         if (sandbox_enter(&o, &err) != 0) die("sandbox", err);
     }
+    if (zv_open_fd(&g_zip, fd, &err) != 0) die("zip", err);
+    void *fs = zv_make_filesystem(&g_zip);
+    if (!fs) die("oom", NULL);
     dvdnav_t *nav = NULL;
     if (dvdnav_open_files(&nav, NULL, &g_logcb, ZV_ROOT, fs) != DVDNAV_STATUS_OK) die("dvdnav_open_files", "not a DVD-Video structure");
     return nav;
@@ -183,8 +188,8 @@ static int serve(dvdnav_t *nav) {
         else if (!strcmp(c, "ADVANCE") && nt == 2 && !parse_i64(toks[1], &v) && v >= 0) r = eng_advance(e, v);
         else if (!strcmp(c, "SEEK") && nt == 2 && !parse_i64(toks[1], &v) && v >= 0) r = eng_seek(e, v);
         else if (!strcmp(c, "KEY") && nt == 2) r = eng_key(e, toks[1]);
-        else if (!strcmp(c, "SELECT") && nt == 2 && !parse_i64(toks[1], &v)) r = eng_button(e, (int)v, 0);
-        else if (!strcmp(c, "ACTIVATE") && nt == 2 && !parse_i64(toks[1], &v)) r = eng_button(e, (int)v, 1);
+        else if (!strcmp(c, "SELECT") && nt == 2 && !parse_i64(toks[1], &v) && v >= 0 && v <= 36) r = eng_button(e, (int)v, 0);
+        else if (!strcmp(c, "ACTIVATE") && nt == 2 && !parse_i64(toks[1], &v) && v >= 0 && v <= 36) r = eng_button(e, (int)v, 1);
         else if (!strcmp(c, "MENU") && nt == 2) r = eng_menu(e, toks[1]);
         else if (!strcmp(c, "STILLDONE")) r = eng_still_done(e);
         else if (!strcmp(c, "STATE")) r = 0;

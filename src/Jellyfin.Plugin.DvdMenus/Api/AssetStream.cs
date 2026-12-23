@@ -17,14 +17,7 @@ public sealed class AssetStream : Stream
     }
 
     /// <summary>A window on an entry of a shared, cached archive (the archive is not disposed with the stream).</summary>
-    public static AssetStream? Open(SidecarArchive a, string entry, out string sha)
-    {
-        sha = string.Empty;
-        var e = a.Get(entry);
-        if (e is null) return null;
-        sha = e.Sha256;
-        return new AssetStream(a, e);
-    }
+    public static AssetStream? Open(SidecarArchive a, string entry) => a.Get(entry) is { } e ? new AssetStream(a, e) : null;
 
     public override bool CanRead => true;
     public override bool CanSeek => true;

@@ -27,6 +27,8 @@ typedef struct {
 #define ZV_SKEL_HEADER    32
 #define ZV_SKEL_RECORD    (4 + 2048)
 #define ZV_SKEL_MAX_NAVS  2000000u
+#define ZV_SKEL_MAX_TOTAL 4000000u              /* NAV packs in all skeletons of one archive (16 MB of tables) */
+#define ZV_MAX_CD         (64u * 1024 * 1024)   /* central directory size (as in SidecarArchive.cs) */
 
 typedef struct {
     int       fd;

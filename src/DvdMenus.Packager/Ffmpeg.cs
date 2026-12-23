@@ -42,7 +42,10 @@ public sealed class Tools
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         Log?.Invoke("$ " + exe + " " + string.Join(' ', args.Select(a => a.Contains(' ') ? $"'{a}'" : a)));
-        using var p = Process.Start(psi) ?? throw new ToolException($"cannot start {exe}");
+        Process? started;
+        try { started = Process.Start(psi); }
+        catch (System.ComponentModel.Win32Exception e) { throw new ToolException($"cannot start {exe}: {e.Message}"); }
+        using var p = started ?? throw new ToolException($"cannot start {exe}");
         p.StandardInput.Close();
         var err = new StringBuilder();
         var stdout = new StringBuilder();
@@ -56,7 +59,8 @@ public sealed class Tools
         catch (OperationCanceledException)
         {
             try { p.Kill(true); } catch (InvalidOperationException) { }
-            throw new ToolException($"{Path.GetFileName(exe)} timed out or was cancelled");
+            ct.ThrowIfCancellationRequested(); // stopped by the user or the container: not a failure of the disc
+            throw new ToolException($"{Path.GetFileName(exe)} timed out after {Timeout.TotalHours:0.#} hours");
         }
         p.WaitForExit();
         if (p.ExitCode != 0)
@@ -71,7 +75,7 @@ public sealed class Tools
     public async Task<bool> HasDvdVideoAsync(CancellationToken ct)
     {
         try { return (await RunAsync(Ffmpeg, new[] { "-hide_banner", "-demuxers" }, ct, true)).Contains(" dvdvideo ", StringComparison.Ordinal); }
-        catch (Exception e) when (e is ToolException or System.ComponentModel.Win32Exception) { return false; }
+        catch (ToolException) { return false; }
     }
 
     // ------------------------------------------------------------------ argument builders (unit tested)

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Development only: builds dvdnav-host for macOS (no seccomp there; the sandbox is Linux-only, use --no-sandbox
-# or DVDMENUS_HOST_SANDBOX unset in tests). Needs meson + ninja (e.g. pip install meson ninja). Usage: native/build-macos.sh <outdir>
+# or DVDMENUS_HOST_SANDBOX unset in tests). Needs meson, ninja and pkg-config (e.g. pip install meson ninja pkgconf,
+# then PKG_CONFIG=pkgconf). Usage: native/build-macos.sh <outdir>
 set -eu
 OUT=${1:?outdir}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -24,5 +25,8 @@ for p in "$HERE"/patches/libdvdnav-*.patch; do patch -d "$DVDNAV" -p2 --fuzz=0 -
 cc -std=c11 -O2 -Wall -Wextra -Werror -D_LARGEFILE64_SOURCE -I"$PREFIX/include" -o "$OUT/dvdnav-host" \
   "$HERE"/dvdnav-host/main.c "$HERE"/dvdnav-host/engine.c "$HERE"/dvdnav-host/zipvfs.c "$HERE"/dvdnav-host/sandbox.c \
   "$PREFIX/lib/libdvdnav.a" "$PREFIX/lib/libdvdread.a" -lpthread
+cc -std=c11 -g -O1 -fsanitize=address,undefined -Wall -Wextra -D_LARGEFILE64_SOURCE -I"$PREFIX/include" -o "$WORK/test_zipvfs" \
+  "$HERE"/tests/test_zipvfs.c "$HERE"/dvdnav-host/zipvfs.c
+"$WORK/test_zipvfs"
 rm -rf "$WORK"
 echo "built $OUT/dvdnav-host"

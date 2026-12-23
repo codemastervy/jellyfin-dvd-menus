@@ -12,6 +12,7 @@ using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -65,16 +66,19 @@ public sealed class DvdMenusController : ControllerBase
 {
     private const string UserClaim = "Jellyfin-UserId";
     private const string DeviceClaim = "Jellyfin-DeviceId";
+    private static readonly object SettingsLock = new();
     private readonly ILibraryManager _library;
     private readonly IUserManager _users;
     private readonly ISessionManager _jfSessions;
     private readonly SidecarIndex _index;
     private readonly SessionRegistry _registry;
     private readonly JellyfinBridge _bridge;
+    private readonly ILocalizationManager _localization;
 
     public DvdMenusController(ILibraryManager library, IUserManager users, ISessionManager jfSessions, SidecarIndex index, SessionRegistry registry,
-        JellyfinBridge bridge)
+        JellyfinBridge bridge, ILocalizationManager localization)
     {
+        _localization = localization;
         _library = library;
         _users = users;
         _jfSessions = jfSessions;
@@ -141,7 +145,11 @@ public sealed class DvdMenusController : ControllerBase
             jf = _jfSessions.Sessions.Where(x => x.UserId == user && x.DeviceId == device && x.IsActive).OrderByDescending(x => x.LastActivityDate)
                 .Select(x => x.Id).FirstOrDefault();
         var settings = SettingsFor(user);
-        var opts = new SessionOptions(Lang(req.MenuLang), Lang(req.AudioLang), Lang(req.SubLang), settings.SkipWarnings, req.Client);
+        // tracks: what the client asks for, else the user's own Jellyfin preference, else the menu's language
+        var prefs = _users.GetUserById(user);
+        var menuLang = Lang(req.MenuLang);
+        var opts = new SessionOptions(menuLang, Lang(req.AudioLang) ?? TwoLetter(prefs?.AudioLanguagePreference) ?? menuLang,
+            Lang(req.SubLang) ?? TwoLetter(prefs?.SubtitleLanguagePreference) ?? menuLang, settings.SkipWarnings, req.Client);
         // the menu of the disc this file belongs to, keyed to the main movie's item so assets are always reachable
         var main = disc.Manifest.Titles.FirstOrDefault(t => t.Kind == "main");
         var mainItem = main is null ? item : _library.FindByPath(Path.Combine(disc.Folder, main.File), false) ?? item;
@@ -157,6 +165,9 @@ public sealed class DvdMenusController : ControllerBase
     }
 
     private static string? Lang(string? l) => l is { Length: 2 } && l.All(char.IsAsciiLetterLower) ? l : null;
+
+    /// <summary>Jellyfin stores language preferences as three letters ("eng"); discs use two ("en").</summary>
+    private string? TwoLetter(string? l) => string.IsNullOrEmpty(l) ? null : Lang(l) ?? Lang(_localization.FindLanguageInfo(l)?.TwoLetterISOLanguageName);
 
     private DiscSession? Session(string id) => Caller() is var (u, d) ? _registry.Get(id, u, d) : null;
 
@@ -244,14 +255,11 @@ public sealed class DvdMenusController : ControllerBase
         var item = Visible(itemId, user);
         var disc = item is null ? null : _index.ForVideo(item.Path);
         if (disc is null) return NotFound();
-        var m = disc.Manifest;
-        var listed = m.Clips.Any(c => c.H264 == entry || c.Mpeg2 == entry)
-                     || m.Overlays.Any(o => o.Base == entry || o.Buttons.Any(b => b.Select == entry || b.Action == entry));
-        if (!listed) return NotFound();
+        if (!disc.Assets.Contains(entry)) return NotFound();
         var archive = _index.Archive(disc);
-        var stream = archive is null ? null : AssetStream.Open(archive, entry, out var sha0) is { } st ? st : null;
-        var sha = stream is null ? string.Empty : archive!.Get(entry)!.Sha256;
+        var stream = archive is null ? null : AssetStream.Open(archive, entry);
         if (stream is null) return NotFound();
+        var sha = archive!.Get(entry)!.Sha256;
         var type = entry.EndsWith(".mp4", StringComparison.Ordinal) ? "video/mp4"
             : entry.EndsWith(".mpg", StringComparison.Ordinal) ? "video/mpeg" : "image/png";
         Response.Headers.CacheControl = "private, max-age=86400";
@@ -275,11 +283,12 @@ public sealed class DvdMenusController : ControllerBase
     public ActionResult SetSettings([FromBody] UserSettingsDto dto)
     {
         if (Caller() is not var (user, _) || Plugin.Instance is null) return Unauthorized();
-        var c = Plugin.Instance.Configuration;
-        lock (c)
+        lock (SettingsLock)
         {
-            c.Users.RemoveAll(u => u.UserId == user);
-            c.Users.Add(new DvdMenus.Configuration.UserSetting { UserId = user, DefaultToMenu = dto.DefaultToMenu, SkipWarnings = dto.SkipWarnings });
+            var c = Plugin.Instance.Configuration;
+            // a new list: other requests may be reading the old one right now
+            c.Users = c.Users.Where(u => u.UserId != user)
+                .Append(new DvdMenus.Configuration.UserSetting { UserId = user, DefaultToMenu = dto.DefaultToMenu, SkipWarnings = dto.SkipWarnings }).ToList();
             Plugin.Instance.SaveConfiguration();
         }
         return NoContent();
