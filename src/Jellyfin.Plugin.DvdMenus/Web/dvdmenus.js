@@ -136,8 +136,9 @@
             x.addEventListener('click', function (e) { e.stopPropagation(); self.userGesture(); b[1](); });
             if (b[0] === 'Options') self.optionsBtn = x;
         });
-        // the server keeps a helper process per open menu: free it when the tab is closed or reloaded
-        window.addEventListener('pagehide', this.onLeave = function () { self.endSession(true); });
+        // the server keeps a helper process per open menu: free it when the tab is closed or reloaded. jellyfin-web sends
+        // an event of its own with the same name each time it changes views (also when the movie starts): not that one
+        window.addEventListener('pagehide', this.onLeave = function (e) { if (e.isTrusted) self.endSession(true); });
         v.addEventListener('timeupdate', function () { self.onTime(); });
         v.addEventListener('ended', function () { self.onClipEnd(); });
         this.onKey = function (e) { self.key(e); };

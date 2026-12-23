@@ -75,15 +75,23 @@ test('Escape leaves while the menu is still loading and the late session is clos
     await expect(page.locator('.dvdm-root')).toHaveCount(0);
 });
 
-test('closing the tab ends the session', async ({ page }) => {
+test('only leaving the page ends the session, not a view change in jellyfin-web', async ({ page }) => {
     const s = await serve(page);
     await open(page);
     await expect(page.locator('.dvdm-btn')).toHaveCount(3);
-    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-    await expect.poll(() => s.sent((e) => e.method === 'DELETE').length).toBe(1);
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(200);
-    expect(s.sent((e) => e.method === 'DELETE').length).toBe(1);
+    const deletes = () => s.sent((e) => e.method === 'DELETE').length;
+    // jellyfin-web sends its own bubbling "pagehide" from a view, for example when the movie starts
+    await page.evaluate(() => document.body.dispatchEvent(new CustomEvent('pagehide', { bubbles: true })));
+    await page.keyboard.press('ArrowDown'); // a round trip, so a wrong DELETE would have arrived
+    await expect.poll(() => s.sent(input).length).toBe(1);
+    expect(deletes()).toBe(0);
+    // Playwright does not see requests sent while a page closes: note them in the page itself
+    await page.evaluate(() => {
+        const real = window.fetch;
+        window.fetch = (u, o) => { localStorage.setItem('last', o.method + ' ' + u + ' ' + o.keepalive); return real(u, o); };
+    });
+    await page.goto('http://player.test/gone');
+    expect(await page.evaluate(() => localStorage.getItem('last'))).toBe('DELETE /DvdMenus/Sessions/s1 true');
 });
 
 test('the bar works from the keyboard without pressing disc buttons', async ({ page, browserName }) => {
