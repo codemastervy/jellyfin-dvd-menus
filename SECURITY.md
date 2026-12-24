@@ -26,7 +26,8 @@ Report problems privately through GitHub's "Report a vulnerability" (Security ta
   - the sidecar is opened read-only before the sandbox closes; the environment is empty; the argv is fixed;
   - a block budget per command, so a looping disc can't spin; the plugin kills the process on a 3 s timeout,
     a crash or session expiry. A dead helper ends only its own session. Normal Play never involves it.
-- Session limits: 2 per user and 8 per server by default; menus expire after 15 min idle.
+- Session limits: 2 per user and 8 per server by default; menus expire after 15 min idle, and a
+  movie started from a menu after 6 h without a sign of its player. Closing the tab ends the session at once.
 
 ## Packager and ARM image
 - dvd-packager runs as an unprivileged user with a read-only root, `cap_drop: ALL` and `no-new-privileges`.

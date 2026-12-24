@@ -13,7 +13,11 @@ Unofficial; not affiliated with the Jellyfin project. DVD-Video only, for discs 
 | Home Media TV app (Android TV) | native player, D-pad; Menu/Guide or long-press Back = disc menu |
 | Swiftfin, Findroid, Kodi, official Android TV app, DLNA | play the MKV normally (no menus) |
 
-Normal **Play is never changed**: the MKVs are ordinary files, and CI checks that playback is byte-identical with
+In the disc menu: arrows and **Enter**, **1-9** to pick a button, **M** disc menu, **T** title menu, **F** full screen,
+**Esc** to leave. **Options** (bottom bar) lets each user make Play open the disc menu and skip warnings and trailers;
+the choice is kept on the server for all their devices. The disc is told your Jellyfin audio and subtitle languages.
+
+Normal **Play is never changed** unless you turn that option on: the MKVs are ordinary files, and CI checks that playback is byte-identical with
 the plugin on and off.
 
 ## How it works
@@ -54,8 +58,8 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -u 1
   convert "/in/MOVIE/VIDEO_TS" --library /movies --name "Movie (2003)" --dry-run
 ```
 
-Drop `--dry-run` to write. ISO images work too. Re-running is safe (it skips finished discs and resumes
-interrupted ones). `--hevc` re-encodes the video with Intel QSV (add `--device /dev/dri`).
+Drop `--dry-run` to write. ISO images work too. Free space and files already in the library are checked before the
+long work starts. Re-running is safe (it skips finished discs and resumes interrupted ones). `--hevc` re-encodes the video with Intel QSV (add `--device /dev/dri`).
 
 Check a package against the disc it came from (the same test CI runs, on your own rip, nothing leaves the machine):
 
@@ -63,6 +67,9 @@ Check a package against the disc it came from (the same test CI runs, on your ow
 docker run --rm ... ghcr.io/codemastervy/dvd-packager:latest \
   verify "/movies/Movie (2003)/Movie (2003).dvdmenu" --source "/in/MOVIE/VIDEO_TS" --walks 200
 ```
+
+After a disk problem or a move to another server, `check /movies` reads every `.dvdmenu` again (checksums, and whether
+the MKVs it needs are there) and lists what is damaged. It changes nothing.
 
 ### 3. Ripping with ARM
 
@@ -78,6 +85,8 @@ docker compose -f arm/docker-compose.yml up -d
   (every VOB as long as the IFOs say, and libdvdnav opens the disc), then renamed into `raw/dvdmenus-inbox/`.
   A disc that never reads completely goes to `raw/dvdmenus-failed/` and ARM marks the job failed and notifies
   you; nothing half-read is ever packaged.
+- Box sets: discs that ARM gives the same title become `Show (2005)`, `Show (2005) - Disc 2`, and so on.
+- Stopping the containers while a disc is being converted is fine: it stays in the inbox and continues at the next start.
 - Blu-ray: stock ARM (MakeMKV + HandBrake, QSV).
 - `DVD_MENUS=0`: DVDs go back to stock ARM (MakeMKV + HandBrake MKV), same image.
 
@@ -103,6 +112,9 @@ disc (two title sets, 16:9, subtitles, a still cell inside a title, chained titl
 pages) and a PAL disc with two menu languages. Then the plugin against the real Jellyfin 12.4 container (access
 rules, hostile sidecars, a killed helper, unchanged normal playback) and the web player in Chrome and WebKit,
 compared with ffmpeg's own render of the menu.
+
+The parsers also get thousands of randomly damaged files, and the web player has its own tests against a pretend
+server (`cd tests/web-tests && npm ci && npm run player`, a few seconds, no Docker).
 
 Locally: `native/build-macos.sh` builds the helper for a Mac; `python3 tests/testdiscs/build.py <dir>` needs
 dvdauthor and ffmpeg. See [CLAUDE.md](CLAUDE.md) for the project rules.

@@ -132,6 +132,39 @@ class WithDisc(unittest.TestCase):
                     sys.modules[k] = v
 
 
+class Trouble(unittest.TestCase):
+    """dvdbackup or the check itself breaking must end as a failed backup, never as a crashed or endless ARM job."""
+
+    def backup(self, run):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox = os.path.join(tmp, "raw", "inbox")
+            with self.assertRaises(m.BackupError) as e:
+                m.backup_disc("/dev/sr0", inbox, "X-1", {}, retries=2, wait=0, run=run, host="", log=Quiet())
+            self.assertEqual([], [d for d in os.listdir(inbox)])
+            self.assertTrue(os.path.exists(os.path.join(tmp, "raw", "dvdmenus-failed", "X-1", "arm-dvdmenus-error.txt")))
+            return str(e.exception)
+
+    def test_a_drive_that_hangs(self):
+        def run(argv, **kw):
+            self.assertEqual(m.READ_TIMEOUT, kw["timeout"])
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        self.assertIn("did not finish", self.backup(run))
+
+    def test_dvdbackup_missing(self):
+        def run(argv, **kw):
+            raise FileNotFoundError(2, "No such file", "dvdbackup")
+        self.assertIn("dvdbackup", self.backup(run))
+
+    def test_an_ifo_cut_short(self):
+        def run(argv, **kw):
+            d = os.path.join(argv[argv.index("-o") + 1], "DISC", "VIDEO_TS")
+            os.makedirs(d)
+            with open(os.path.join(d, "VIDEO_TS.IFO"), "wb") as f:
+                f.write(b"DVDVIDEO-VMG")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        self.assertIn("after 2 attempts", self.backup(run))
+
+
 class Pure(unittest.TestCase):
     def test_switch(self):
         for v, want in [("1", True), ("0", False), ("off", False), ("true", True)]:

@@ -15,6 +15,8 @@ public sealed class HelperBinary
     private readonly IApplicationPaths _paths;
     private readonly ILogger<HelperBinary> _log;
     private string? _path;
+    private DateTime _retryAt;
+    internal static TimeSpan RetryAfter { get; set; } = TimeSpan.FromMinutes(1);
 
     public HelperBinary(IApplicationPaths paths, ILogger<HelperBinary> log)
     {
@@ -32,7 +34,16 @@ public sealed class HelperBinary
             lock (_lock)
             {
                 if (_path is not null && File.Exists(_path)) return _path;
-                _path = Extract();
+                if (DateTime.UtcNow < _retryAt) return null;
+                try { _path = Extract(); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // e.g. a full or read-only cache folder: menus are off, item pages still work; try again a bit later
+                    _path = null;
+                    _retryAt = DateTime.UtcNow + RetryAfter;
+                    Status = "could not write the helper to Jellyfin's cache folder: " + e.Message;
+                    _log.LogWarning("DVD Menus: {Status}", Status);
+                }
                 return _path;
             }
         }
@@ -66,12 +77,13 @@ public sealed class HelperBinary
         if (!File.Exists(target) || Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(target))) != sha)
         {
             var tmp = target + ".tmp";
+            File.Delete(tmp); // left read-only by an interrupted start: it could not be overwritten
             File.WriteAllBytes(tmp, bytes);
             File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             File.Move(tmp, target, true);
             foreach (var old in Directory.EnumerateFiles(dir, "dvdnav-host-*").Where(f => f != target))
             {
-                try { File.Delete(old); } catch (IOException) { }
+                try { File.Delete(old); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
         }
         Status = $"ready ({sha[..16]})";

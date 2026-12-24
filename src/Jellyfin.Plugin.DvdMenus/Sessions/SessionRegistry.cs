@@ -23,6 +23,7 @@ public sealed class SessionRegistry : IHostedService, IAsyncDisposable
     private readonly object _createLock = new();
     private Timer? _timer;
     private int _ticking;
+    private int _starting;
 
     public SessionRegistry(HelperBinary helper, ILogger<SessionRegistry> log)
     {
@@ -45,6 +46,7 @@ public sealed class SessionRegistry : IHostedService, IAsyncDisposable
     {
         var path = _helper.Path ?? throw new SessionLimitException("disc menus are not available on this server: " + _helper.Status);
         var cfg = Config;
+        if (cfg.MaxSessions < 1) throw new SessionLimitException("disc menus are limited to 0 on this server");
         List<DiscSession> evict;
         lock (_createLock)
         {
@@ -52,13 +54,31 @@ public sealed class SessionRegistry : IHostedService, IAsyncDisposable
             evict = _sessions.Values.Where(s => s.UserId == userId && s.DeviceId == deviceId).ToList();
             var mine = _sessions.Values.Where(s => s.UserId == userId).Except(evict).OrderBy(s => s.LastActive).ToList();
             while (mine.Count >= cfg.MaxSessionsPerUser && mine.Count > 0) { evict.Add(mine[0]); mine.RemoveAt(0); }
-            if (_sessions.Count - evict.Count >= cfg.MaxSessions) throw new SessionLimitException("too many disc menu sessions on this server");
+            // sessions being started count too, or many requests at once would pass the limit together
+            if (_sessions.Count - evict.Count + _starting >= cfg.MaxSessions) throw new SessionLimitException("too many disc menu sessions on this server");
             foreach (var e in evict) _sessions.TryRemove(e.Id, out _);
+            _starting++;
         }
-        foreach (var e in evict) await e.DisposeAsync().ConfigureAwait(false);
-        var host = HostClient.StartSidecar(new global::DvdMenus.Format.Host.HostOptions { HostPath = path, Sandbox = Sandbox }, disc.SidecarPath);
-        var s = new DiscSession(userId, deviceId, itemId, disc.SidecarPath, disc.Manifest, host, opts, bridge) { JellyfinSessionId = jellyfinSessionId };
-        _sessions[s.Id] = s;
+        DiscSession s;
+        HostClient host;
+        try
+        {
+            foreach (var e in evict) await e.DisposeAsync().ConfigureAwait(false);
+            host = HostClient.StartSidecar(new global::DvdMenus.Format.Host.HostOptions { HostPath = path, Sandbox = Sandbox }, disc.SidecarPath);
+            s = new DiscSession(userId, deviceId, itemId, disc.SidecarPath, disc.Manifest, host, opts, bridge) { JellyfinSessionId = jellyfinSessionId };
+            lock (_createLock)
+            {
+                _sessions[s.Id] = s; // from "starting" to "open" in one step: counted once
+                _starting--;
+            }
+        }
+        catch (Exception e)
+        {
+            lock (_createLock) _starting--;
+            if (e is not HostException) throw;
+            _log.LogWarning("DVD Menus: {Error}", e.Message);
+            throw new SessionLimitException("the disc menu helper could not be started");
+        }
         await s.StartAsync().ConfigureAwait(false);
         if (s.Current.Mode == "error")
             _log.LogWarning("DVD Menus: session for {Sidecar} failed: {Error} {Stderr}", disc.SidecarPath, s.Current.Error, host.StdErr);

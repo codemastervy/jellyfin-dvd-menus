@@ -111,6 +111,12 @@ static int load_skeleton(int fd, zv_entry *e, const char **err) {
     return 0;
 }
 
+static int cmp_off(const void *a, const void *b) {
+    const zv_entry *x = *(const zv_entry *const *)a, *y = *(const zv_entry *const *)b;
+    if (x->data_off != y->data_off) return x->data_off < y->data_off ? -1 : 1;
+    return x->size < y->size ? -1 : x->size > y->size; /* an empty entry may share its offset with the next one */
+}
+
 static int cmp_name(const void *a, const void *b) {
     return strcmp(((const zv_entry *)a)->name, ((const zv_entry *)b)->name);
 }
@@ -134,6 +140,7 @@ int zv_open_fd(zv_archive *z, int fd, const char **err) {
     if (n_disk != n_total || n_total == 0 || n_total > ZV_MAX_ENTRIES) { *err = "bad entry count"; return -1; }
     if ((uint64_t)cd_off + cd_size != z->file_size - 22) { *err = "central directory not contiguous with EOCD"; return -1; }
 
+    if (cd_size > ZV_MAX_CD) { *err = "central directory too large"; return -1; }
     unsigned char *cd = malloc(cd_size ? cd_size : 1);
     if (!cd) { *err = "oom"; return -1; }
     if (read_full(fd, cd, cd_size, cd_off)) { free(cd); *err = "read central directory"; return -1; }
@@ -142,6 +149,7 @@ int zv_open_fd(zv_archive *z, int fd, const char **err) {
     if (!z->entries) { free(cd); *err = "oom"; return -1; }
 
     size_t p = 0;
+    uint64_t navs = 0;
     for (size_t i = 0; i < n_total; i++) {
         if (p + 46 > cd_size || rd32(cd + p) != 0x02014b50) { *err = "bad central header"; goto fail; }
         uint16_t flags = rd16(cd + p + 8), method = rd16(cd + p + 10);
@@ -169,7 +177,11 @@ int zv_open_fd(zv_archive *z, int fd, const char **err) {
         e->data_off = data;
         e->size = usize;
         map_virtual(e);
-        if (e->skel && load_skeleton(fd, e, err) != 0) goto fail;
+        if (e->skel) {
+            if (load_skeleton(fd, e, err) != 0) goto fail;
+            navs += e->nav_count;
+            if (navs > ZV_SKEL_MAX_TOTAL) { *err = "too many skeleton sectors"; goto fail; }
+        }
         p += 46 + (size_t)nlen + xlen + clen;
     }
     free(cd);
@@ -187,12 +199,7 @@ int zv_open_fd(zv_archive *z, int fd, const char **err) {
         const zv_entry **byoff = malloc(z->count * sizeof *byoff);
         if (!byoff) { *err = "oom"; goto fail2; }
         for (size_t i = 0; i < z->count; i++) byoff[i] = &z->entries[i];
-        for (size_t i = 1; i < z->count; i++) { /* insertion sort: entries are written in order */
-            const zv_entry *k = byoff[i];
-            size_t j = i;
-            while (j > 0 && byoff[j - 1]->data_off > k->data_off) { byoff[j] = byoff[j - 1]; j--; }
-            byoff[j] = k;
-        }
+        qsort(byoff, z->count, sizeof *byoff, cmp_off);
         for (size_t i = 1; i < z->count; i++)
             if (byoff[i - 1]->data_off + byoff[i - 1]->size > byoff[i]->data_off) {
                 free(byoff); *err = "overlapping entries"; goto fail2;

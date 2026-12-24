@@ -16,9 +16,10 @@
     function url(path) { return api().getUrl(path); }
     function assetUrl(path) { return path ? url(path) + (path.indexOf('?') < 0 ? '?' : '&') + 'ApiKey=' + encodeURIComponent(token()) : null; }
 
-    function call(method, path, body, signal) {
+    function call(method, path, body, signal, keepalive) {
         return fetch(url(path), {
             method: method,
+            keepalive: !!keepalive, // a request that must still go out while the page closes
             headers: Object.assign({ Authorization: 'MediaBrowser Token="' + token() + '"' }, body ? { 'Content-Type': 'application/json' } : {}),
             body: body ? JSON.stringify(body) : undefined,
             signal: signal
@@ -124,13 +125,20 @@
         this.msg = el('div', 'dvdm-msg', root);
         var bar = this.bar = el('div', 'dvdm-bar', root);
         var self = this;
-        [['Menu', function () { self.menu('root'); }], ['Resume', function () { self.menu('resume'); }], ['Title', function () { self.menu('title'); }], ['Audio', function () { self.menu('audio'); }],
-            ['Subtitles', function () { self.menu('sub'); }], ['Exit', function () { self.close(); }]].forEach(function (b) {
+        var buttons = [['Menu', function () { self.menu('root'); }], ['Resume', function () { self.menu('resume'); }], ['Title', function () { self.menu('title'); }], ['Audio', function () { self.menu('audio'); }],
+            ['Subtitles', function () { self.menu('sub'); }], ['Options', function () { self.toggleOptions(); }]];
+        if (document.fullscreenEnabled) buttons.push(['Full screen', function () { self.fullscreen(); }]);
+        buttons.push(['Exit', function () { self.close(); }]);
+        buttons.forEach(function (b) {
             var x = el('button', 'dvdm-barbtn', bar);
             x.type = 'button';
             x.textContent = b[0];
-            x.addEventListener('click', function (e) { e.stopPropagation(); b[1](); });
+            x.addEventListener('click', function (e) { e.stopPropagation(); self.userGesture(); b[1](); });
+            if (b[0] === 'Options') self.optionsBtn = x;
         });
+        // the server keeps a helper process per open menu: free it when the tab is closed or reloaded. jellyfin-web sends
+        // an event of its own with the same name each time it changes views (also when the movie starts): not that one
+        window.addEventListener('pagehide', this.onLeave = function (e) { if (e.isTrusted) self.endSession(true); });
         v.addEventListener('timeupdate', function () { self.onTime(); });
         v.addEventListener('ended', function () { self.onClipEnd(); });
         this.onKey = function (e) { self.key(e); };
@@ -158,8 +166,15 @@
         this.message('Loading the disc menu…');
         var nav = navigator.language;
         return call('POST', 'DvdMenus/Sessions', { ItemId: this.itemId, Client: 'web', MenuLang: lang(nav), AudioLang: lang(nav), SubLang: lang(nav) })
-            .then(function (s) { self.id = s.SessionId; self.apply(s); self.poll(); self.watchPlayback(); })
+            .then(function (s) {
+                self.id = s.SessionId;
+                if (self.closed) { self.endSession(); return; } // left while it was still loading
+                self.apply(s);
+                self.poll();
+                self.watchPlayback();
+            })
             .catch(function (e) {
+                if (self.closed) return;
                 self.message(e.status === 503 ? 'Too many disc menus are open on this server. Try again in a moment.' : 'The disc menu could not be opened.');
                 setTimeout(function () { self.close(); }, 3000);
             });
@@ -210,7 +225,12 @@
         this.queue = this.queue.then(function () {
             if (self.closed) return null;
             return call('POST', 'DvdMenus/Sessions/' + self.id + '/' + (path || 'Input'), body).then(function (s) { self.apply(s); })
-                .catch(function (e) { if (e.status === 404) self.close(); });
+                .catch(function (e) {
+                    if (e.status === 404) { self.close(); return; }
+                    // a lost "clip reached its end" would leave the menu standing there: let it be sent again
+                    self.tickSent = -1;
+                    if (self.video.ended) setTimeout(function () { if (!self.closed) self.onClipEnd(); }, 1500);
+                });
         });
         return this.queue;
     };
@@ -328,9 +348,20 @@
     var DIRS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
     Player.prototype.key = function (e) {
+        var k = e.key;
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        if (k === 'Escape' || k === 'Backspace' || k === 'BrowserBack' || k === 'GoBack') {
+            // also while the menu is loading or shows an error
+            if (this.options) this.toggleOptions(); else this.close();
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+        }
+        if (k === 'Tab') { this.bar.classList.add('dvdm-keys'); return; }
+        // the bar and the options work with Tab, Enter and Space like any other page
+        if (e.target && (this.bar.contains(e.target) || (this.options && this.options.contains(e.target)))) { e.stopPropagation(); return; }
         if (!this.state || this.state.Mode !== 'menu') return;
         this.userGesture();
-        var k = e.key;
         var handled = true;
         if (DIRS[k]) {
             var b = this.btns && this.btns[this.current];
@@ -340,10 +371,18 @@
             }
             this.send({ Key: DIRS[k], ClipTime: this.clipTime() });
         } else if (k === 'Enter' || k === ' ') {
-            this.flashAction(this.current);
-            this.send({ Key: 'enter', ClipTime: this.clipTime() });
-        } else if (k === 'Escape' || k === 'Backspace' || k === 'BrowserBack' || k === 'GoBack') {
-            this.close();
+            if (!e.repeat) { // a held key must not press the buttons of the next menu too
+                this.flashAction(this.current);
+                this.send({ Key: 'enter', ClipTime: this.clipTime() });
+            }
+        } else if (/^[1-9]$/.test(k)) {
+            // number keys pick a button, as on a remote; Enter presses it
+            if (this.btns && this.btns[k]) {
+                this.highlight(+k);
+                this.send({ Button: +k, Activate: false, ClipTime: this.clipTime() });
+            }
+        } else if (k === 'f' || k === 'F') {
+            this.fullscreen();
         } else if (k === 'm' || k === 'M' || k === 'ContextMenu') {
             this.menu('root');
         } else if (k === 't' || k === 'T') {
@@ -375,6 +414,58 @@
     };
 
     Player.prototype.menu = function (which) { this.send({ Menu: which }); };
+
+    Player.prototype.fullscreen = function () {
+        if (!document.fullscreenEnabled) return;
+        var p = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+        if (p && p.catch) p.catch(function () { /* not allowed here */ });
+    };
+
+    // ---- the user's own settings, kept on the server for all their devices
+    Player.prototype.toggleOptions = function () {
+        var self = this;
+        if (this.options) {
+            this.options.remove();
+            this.options = null;
+            this.optionsBtn.setAttribute('aria-expanded', 'false');
+            this.root.focus({ preventScroll: true });
+            return;
+        }
+        var box = this.options = el('div', 'dvdm-options', this.root);
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-label', 'Disc menu options');
+        this.optionsBtn.setAttribute('aria-expanded', 'true');
+        var note = el('p', 'dvdm-optnote', box);
+        note.setAttribute('role', 'status');
+        note.textContent = 'Loading…';
+        call('GET', 'DvdMenus/UserSettings').then(function (s) {
+            if (self.options !== box) return;
+            note.textContent = 'Saved for you on every device. Applies from the next time you open a disc.';
+            var first = null;
+            [['DefaultToMenu', 'Play opens the disc menu'], ['SkipWarnings', 'Skip warnings and trailers before the menu']].forEach(function (o) {
+                var l = document.createElement('label');
+                var c = el('input', '', l);
+                c.type = 'checkbox';
+                c.checked = !!s[o[0]];
+                l.appendChild(document.createTextNode(o[1]));
+                box.insertBefore(l, note);
+                first = first || c;
+                c.addEventListener('change', function () {
+                    var old = s[o[0]];
+                    s[o[0]] = c.checked;
+                    call('POST', 'DvdMenus/UserSettings', s).then(function () {
+                        note.textContent = 'Saved.';
+                        itemCache = {};
+                        settled = {};
+                    }, function () {
+                        s[o[0]] = c.checked = old;
+                        note.textContent = 'Could not save. Check the connection and try again.';
+                    });
+                });
+            });
+            first.focus();
+        }, function () { note.textContent = 'Could not load your options.'; });
+    };
 
     // While a title plays in jellyfin-web's own player: report the exact position at the disc's sync points and on seeks,
     // and let M / the Disc menu button go back to the disc menu with a resume point.
@@ -439,9 +530,16 @@
         osd.insertBefore(b, osd.firstChild);
     };
 
+    Player.prototype.endSession = function (leaving) {
+        if (!this.id || this.ended) return;
+        this.ended = true;
+        call('DELETE', 'DvdMenus/Sessions/' + this.id, null, null, leaving).catch(function () { /* expired anyway */ });
+    };
+
     Player.prototype.close = function () {
         if (this.closed) return;
         this.closed = true;
+        window.removeEventListener('pagehide', this.onLeave);
         clearTimeout(this.stillTimer);
         clearInterval(this.watchTimer);
         if (this.pollAbort) this.pollAbort.abort();
@@ -450,7 +548,7 @@
         window.removeEventListener('resize', this.onResize);
         try { this.video.pause(); this.video.removeAttribute('src'); this.video.load(); } catch (e) { /* ignore */ }
         if (this.root.parentNode) this.root.parentNode.removeChild(this.root);
-        if (this.id) call('DELETE', 'DvdMenus/Sessions/' + this.id).catch(function () { /* expired anyway */ });
+        this.endSession();
         if (player === this) player = null;
     };
 

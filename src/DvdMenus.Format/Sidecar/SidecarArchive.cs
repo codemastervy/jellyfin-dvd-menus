@@ -10,7 +10,10 @@ namespace DvdMenus.Format.Sidecar;
 
 public sealed class SidecarFormatException : Exception
 {
-    public SidecarFormatException(string message) : base(message) { }
+    public SidecarFormatException(string message, bool transient = false) : base(message) => Transient = transient;
+
+    /// <summary>The file could not be read (permissions, a network share that went away): it may be fine the next time.</summary>
+    public bool Transient { get; }
 }
 
 public sealed class SidecarLimits
@@ -74,7 +77,7 @@ public sealed class SidecarArchive : IDisposable
         limits ??= SidecarLimits.Default;
         SafeFileHandle h;
         try { h = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new SidecarFormatException("cannot open: " + e.Message); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new SidecarFormatException("cannot open: " + e.Message, transient: true); }
         try
         {
             var len = RandomAccess.GetLength(h);
@@ -85,7 +88,8 @@ public sealed class SidecarArchive : IDisposable
         {
             h.Dispose();
             if (e is SidecarFormatException) throw;
-            if (e is IOException or ArgumentException or OverflowException or IndexOutOfRangeException)
+            if (e is IOException) throw new SidecarFormatException("cannot read: " + e.Message, transient: true);
+            if (e is ArgumentException or OverflowException or IndexOutOfRangeException)
                 throw new SidecarFormatException("malformed sidecar: " + e.Message);
             throw;
         }

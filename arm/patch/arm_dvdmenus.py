@@ -16,6 +16,7 @@ import subprocess
 import time
 
 SECTOR = 2048
+READ_TIMEOUT = 4 * 3600  # seconds for one attempt; a full dual-layer disc takes under an hour
 HOST = os.environ.get("DVDNAV_HOST", "/usr/local/bin/dvdnav-host")
 
 
@@ -73,9 +74,13 @@ def verify(disc_dir, host=HOST):
         if have != want:
             raise BackupError(f"{name}: {have} bytes, the IFO says {want} (incomplete read)")
     if host and os.path.exists(host):
-        p = subprocess.run([host, "serve", "--dir", disc_dir], input="INIT\nRUN\nQUIT\n", capture_output=True, text=True, timeout=60)
-        replies = [json.loads(line) for line in p.stdout.splitlines() if line.startswith("{")]
-        if len(replies) < 2 or any(r.get("r", -1) < 0 for r in replies[:2]) or replies[1]["state"].get("phase") == "error":
+        try:
+            p = subprocess.run([host, "serve", "--dir", disc_dir], input="INIT\nRUN\nQUIT\n", capture_output=True, text=True,
+                               errors="replace", timeout=60)
+            replies = [json.loads(line) for line in p.stdout.splitlines() if line.startswith("{")]
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+            raise BackupError(f"libdvdnav could not check the disc: {e}") from e
+        if len(replies) < 2 or any(r.get("r", -1) < 0 for r in replies[:2]) or replies[1].get("state", {}).get("phase") == "error":
             raise BackupError("libdvdnav could not start the disc: " + (p.stderr.strip().splitlines() or ["?"])[-1])
 
 
@@ -98,9 +103,18 @@ def backup_disc(device, inbox, name, meta, retries=3, wait=10, run=subprocess.ru
         os.makedirs(partial)
         log.info(f"DVD Menus: dvdbackup -M, attempt {attempt}/{retries}")
         # -r a: abort on a read error instead of filling with blanks: a partly unreadable disc must not pass
-        p = run(["dvdbackup", "-M", "-r", "a", "-i", device, "-o", partial, "-n", "DISC"], capture_output=True, text=True)
         disc = os.path.join(partial, "DISC")
-        if p.returncode != 0:
+        p = None
+        try:
+            p = run(["dvdbackup", "-M", "-r", "a", "-i", device, "-o", partial, "-n", "DISC"], capture_output=True, text=True,
+                    errors="replace", timeout=READ_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            # a drive that hangs on a bad disc must not hang the job (and ARM's queue) for ever
+            last_error = f"dvdbackup did not finish: {e}"
+            log.warning(f"DVD Menus: {last_error}")
+        if p is None:
+            pass
+        elif p.returncode != 0:
             last_error = f"dvdbackup exited {p.returncode}: " + ((p.stderr or "").strip().splitlines() or ["?"])[-1]
             log.warning(f"DVD Menus: {last_error}")
         else:
@@ -111,7 +125,7 @@ def backup_disc(device, inbox, name, meta, retries=3, wait=10, run=subprocess.ru
                 os.rename(disc, final)  # atomic hand-off to the packager
                 shutil.rmtree(partial, ignore_errors=True)
                 return final
-            except BackupError as e:
+            except (BackupError, OSError, struct.error) as e:
                 last_error = str(e)
                 log.warning(f"DVD Menus: backup check failed: {e}")
         if attempt < retries:

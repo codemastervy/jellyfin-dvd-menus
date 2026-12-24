@@ -140,6 +140,37 @@ int main(void) {
     ent menuskel[] = { { "skel/VTS_01_0.SKL", sk, sk_len, 0 } };
     CHECK(try_open(write_zip(menuskel, 1, NULL), &err, &z) == 0 && zv_find_virtual(&z, "VTS_01_0.VOB") == NULL);
 
+    /* entries stored in another order than listed are fine */
+    {
+        char *path = write_zip(good, 3, NULL);
+        int fd = open(path, O_RDWR);
+        off_t size = lseek(fd, 0, SEEK_END);
+        unsigned char eo[22];
+        CHECK(pread(fd, eo, 22, size - 22) == 22);
+        uint32_t cdsize, cdoff;
+        memcpy(&cdsize, eo + 12, 4);
+        memcpy(&cdoff, eo + 16, 4);
+        unsigned char *cd = malloc(cdsize), *sw = malloc(cdsize);
+        CHECK(pread(fd, cd, cdsize, cdoff) == (ssize_t)cdsize);
+        size_t first = 46 + strlen(good[0].name);
+        memcpy(sw, cd + first, cdsize - first);
+        memcpy(sw + cdsize - first, cd, first);
+        CHECK(pwrite(fd, sw, cdsize, cdoff) == (ssize_t)cdsize);
+        CHECK(zv_open_fd(&z, fd, &err) == 0 && z.count == 3);
+        zv_close(&z);
+        /* a directory larger than any real one is refused before it is read */
+        uint32_t huge = ZV_MAX_CD + 1, off = 0;
+        CHECK(ftruncate(fd, (off_t)huge + 22) == 0);
+        memcpy(eo + 12, &huge, 4);
+        memcpy(eo + 16, &off, 4);
+        CHECK(pwrite(fd, eo, 22, (off_t)huge) == 22);
+        CHECK(zv_open_fd(&z, fd, &err) != 0 && strstr(err, "too large"));
+        free(cd);
+        free(sw);
+        close(fd);
+        unlink(path);
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

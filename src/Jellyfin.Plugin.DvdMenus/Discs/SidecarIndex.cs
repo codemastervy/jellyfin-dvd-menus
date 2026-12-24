@@ -7,7 +7,23 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DvdMenus.Discs;
 
-public sealed record DiscInfo(string SidecarPath, string Folder, Manifest Manifest, ManifestTitle? Title, long Length, DateTime Modified);
+public sealed record DiscInfo(string SidecarPath, string Folder, Manifest Manifest, ManifestTitle? Title, long Length, DateTime Modified,
+    IReadOnlySet<string> Assets)
+{
+    /// <summary>The entries clients may load: clips and highlight images the manifest lists, nothing else in the zip.</summary>
+    public static IReadOnlySet<string> AssetsOf(Manifest m)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        void Add(string? e) { if (e is not null) set.Add(e); }
+        foreach (var c in m.Clips) { Add(c.H264); Add(c.Mpeg2); }
+        foreach (var o in m.Overlays)
+        {
+            Add(o.Base);
+            foreach (var b in o.Buttons) { Add(b.Select); Add(b.Action); }
+        }
+        return set;
+    }
+}
 
 public sealed class SidecarIndex
 {
@@ -27,10 +43,18 @@ public sealed class SidecarIndex
         if (Path.GetFileName(dir).Equals("extras", StringComparison.OrdinalIgnoreCase))
         {
             var parent = Path.GetDirectoryName(dir);
-            if (parent is not null && Directory.Exists(parent))
-                foreach (var f in Directory.EnumerateFiles(parent, "*.dvdmenu").Take(4))
-                    yield return f;
+            foreach (var f in SidecarsIn(parent)) yield return f;
         }
+    }
+
+    private static List<string> SidecarsIn(string? folder)
+    {
+        try
+        {
+            return folder is not null && Directory.Exists(folder)
+                ? Directory.EnumerateFiles(folder, "*.dvdmenu").Order(StringComparer.Ordinal).Take(4).ToList() : new List<string>();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new List<string>(); }
     }
 
     /// <summary>The disc for a video file, with the manifest title that is this file (null if none / invalid).</summary>
@@ -60,19 +84,22 @@ public sealed class SidecarIndex
         if (_cache.TryGetValue(sidecar, out var c) && c.Len == fi.Length && c.Mod == fi.LastWriteTimeUtc) return c.Disc;
         DiscInfo? disc = null;
         string? error = null;
+        var transient = false;
         try
         {
             using var a = SidecarArchive.Open(sidecar);
             var m = Manifest.Parse(a.ReadAll("manifest.json"), a);
-            disc = new DiscInfo(sidecar, Path.GetDirectoryName(sidecar)!, m, null, fi.Length, fi.LastWriteTimeUtc);
+            disc = new DiscInfo(sidecar, Path.GetDirectoryName(sidecar)!, m, null, fi.Length, fi.LastWriteTimeUtc, DiscInfo.AssetsOf(m));
         }
-        catch (SidecarFormatException e)
+        catch (Exception e) when (e is SidecarFormatException or IOException)
         {
             error = e.Message;
+            transient = e is not SidecarFormatException { Transient: false };
             _log.LogWarning("DVD Menus: ignoring {Sidecar}: {Error}", sidecar, e.Message);
         }
         if (_cache.Count > 2000) _cache.Clear();
-        _cache[sidecar] = (fi.Length, fi.LastWriteTimeUtc, disc, error);
+        // a file that could not be read is looked at again next time (its size and date do not change when it is repaired)
+        _cache[sidecar] = (transient ? -1 : fi.Length, fi.LastWriteTimeUtc, disc, error);
         return disc;
     }
 

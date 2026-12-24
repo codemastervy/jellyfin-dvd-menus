@@ -119,6 +119,25 @@ jobs:
           jsonschema.validate(json.load(open("sample-manifest.json")), s)
           print("schema ok")'
 
+  player:
+    name: Web player (no server)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Player in Chromium and WebKit against a pretend server
+        working-directory: tests/web-tests
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium webkit
+          npm run player
+      - name: Release and version-check tools
+        run: |
+          python3 -I tools/release/test_release_tools.py
+          python3 -I tools/test_check_versions.py
+
   packager-image:
     needs: [testdiscs]
     runs-on: ubuntu-24.04
@@ -153,6 +172,10 @@ jobs:
           test -f "movies/Test Disc (2026)/Test Disc (2026).dvdmenu"
           test -f "movies/Test Disc (2026)/extras/Disc title 02.mkv"
           run verify "/movies/Test Disc (2026)/Test Disc (2026).dvdmenu" --source /in/basic --walks 100
+          run check /movies
+          # a misspelt option must not start a conversion
+          if run convert /in/basic --library /movies --name "Typo (2026)" --dryrun; then exit 1; fi
+          test ! -e "movies/Typo (2026)"
           # idempotent: a second run does nothing
           run convert /in/basic --library /movies --name "Test Disc (2026)" | tee second.log
           grep -q "already packaged" second.log
@@ -178,6 +201,15 @@ jobs:
           find movies2 arm -maxdepth 3 | sort
           test -f "movies2/Hand Off (2026)/Hand Off (2026).dvdmenu"
           test -d "arm/dvdmenus-done/Hand Off (2026)-1"
+          # a second, different disc with the same title (a box set) gets its own folder
+          mkdir "arm/inbox/Hand Off (2026)-2" && cp -R discs/pal/VIDEO_TS "arm/inbox/Hand Off (2026)-2/"
+          echo '{"title": "Hand Off", "year": "2026"}' > "arm/inbox/Hand Off (2026)-2/job.json"
+          sudo chmod -R a+rwX arm
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+            -v "$PWD/arm/inbox:/inbox" -v "$PWD/arm/dvdmenus-done:/dvdmenus-done" -v "$PWD/arm/dvdmenus-failed:/dvdmenus-failed" \
+            -v "$PWD/movies2:/movies" -v "$PWD/work2:/work" dvd-packager:ci watch /inbox --library /movies --once
+          test -f "movies2/Hand Off (2026) - Disc 2/Hand Off (2026) - Disc 2.dvdmenu"
+          test -z "$(ls -A arm/dvdmenus-failed)"
       - name: The MKVs play without the plugin (ffprobe from the stock Jellyfin image)
         run: |
           docker run --rm -v "$PWD/movies:/m:ro" --entrypoint /usr/lib/jellyfin-ffmpeg/ffprobe "$JELLYFIN_IMAGE" \

@@ -88,8 +88,9 @@ public sealed class FolderSource : DvdSource
 
     public override string DiscPath { get; }
     public override IReadOnlyList<string> Files => _files.Keys.Order(StringComparer.Ordinal).ToList();
-    public override long Length(string name) => new FileInfo(_files[name]).Length;
-    public override Stream Open(string name) => new FileStream(_files[name], FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+    private string PathOf(string name) => _files.TryGetValue(name, out var p) ? p : throw new SourceException($"{name} is missing from the backup");
+    public override long Length(string name) => new FileInfo(PathOf(name)).Length;
+    public override Stream Open(string name) => new FileStream(PathOf(name), FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
 }
 
 /// <summary>Minimal ISO 9660 reader: finds VIDEO_TS in the root directory. DVD-Video images always carry this bridge.</summary>
@@ -131,7 +132,12 @@ public sealed class IsoSource : DvdSource
     {
         if (at < 0 || at + n > _f.Length) throw new SourceException("ISO structure outside the image");
         var b = new byte[n];
-        RandomAccess.Read(_f.SafeFileHandle, b, at);
+        for (var got = 0; got < n;)
+        {
+            var r = RandomAccess.Read(_f.SafeFileHandle, b.AsSpan(got), at + got);
+            if (r <= 0) throw new SourceException("the image ends early");
+            got += r;
+        }
         return b;
     }
 
@@ -156,11 +162,12 @@ public sealed class IsoSource : DvdSource
 
     public override string DiscPath { get; }
     public override IReadOnlyList<string> Files => _files.Keys.Order(StringComparer.Ordinal).ToList();
-    public override long Length(string name) => _files[name].Length;
+    private (long Offset, long Length) At(string name) => _files.TryGetValue(name, out var f) ? f : throw new SourceException($"{name} is missing from the image");
+    public override long Length(string name) => At(name).Length;
 
     public override Stream Open(string name)
     {
-        var (off, len) = _files[name];
+        var (off, len) = At(name);
         var f = new FileStream(DiscPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
         return new Window(f, off, len);
     }
