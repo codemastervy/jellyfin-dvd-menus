@@ -1,10 +1,10 @@
 # ARM with DVD menus + dvd-packager. Replaces the plain ARM container of your ARM setup.
 # Copy next to your other compose files, copy .env.example to .env and set your paths (see README.md, "Ripping with ARM"), then:
 #   docker compose pull && docker compose up -d
-# Updates: CI publishes new images only after every test passed; this server only pulls.
+# Updates: set DVDMENUS_VERSION in .env to a newer version (see README.md, "Updates"), then run the line above again.
 services:
   arm:
-    image: ghcr.io/codemastervy/arm-dvdmenus:latest
+    image: ghcr.io/codemastervy/arm-dvdmenus:${DVDMENUS_VERSION:-sha-6f66e3fcd8d455331607fbeeb733e6d3dbe30927}
     container_name: arm
     restart: unless-stopped
     privileged: true            # ARM mounts discs inside the container (as in ARM's own docs)
@@ -27,7 +27,7 @@ services:
       - ${ARM_CONFIG}:/etc/arm/config
 
   dvd-packager:
-    image: ghcr.io/codemastervy/dvd-packager:latest
+    image: ghcr.io/codemastervy/dvd-packager:${DVDMENUS_VERSION:-sha-6f66e3fcd8d455331607fbeeb733e6d3dbe30927}
     container_name: dvd-packager
     restart: unless-stopped
     user: "${ARM_UID:-1000}:${MEDIA_GID:-1000}"
