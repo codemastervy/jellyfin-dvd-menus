@@ -119,6 +119,15 @@ def wait_extras(token, uid, item_id, want):
     return extras
 
 
+def wait_scan(token):
+    """Movies are listed before the scan is done, and it still changes them (such as the file date behind their ETag)."""
+    for _ in range(90):
+        if next(t for t in call("GET", "/ScheduledTasks", token=token) if t["Key"] == "RefreshLibrary")["State"] == "Idle":
+            return True
+        time.sleep(1)
+    return False
+
+
 def complex_checks(token, tv_token, uid, cx, pal):
     """The complex NTSC disc and the PAL disc through the real server: menus, extras, and the disc's audio and
     subtitle choices arriving as the right Jellyfin stream indexes of the real MKV."""
@@ -230,6 +239,7 @@ def main():
     check("library scan found both movies", bool(movie and broken))
     if not (movie and broken):
         return
+    check("the library scan finished", wait_scan(token))
     mid = movie["Id"]
     extras = wait_extras(token, uid, mid, 1)
     extra = next((e for e in extras if "Disc title 02" in (e.get("Name") or "") or "Disc title 02" in (e.get("Path") or "")), None)
