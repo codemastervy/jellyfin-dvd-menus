@@ -92,7 +92,8 @@ docker compose -f arm/docker-compose.yml up -d
 
 Changes to an existing `arm-install.sh`-style setup:
 
-1. Image: `automaticrippingmachine/automatic-ripping-machine` → `ghcr.io/codemastervy/arm-dvdmenus:latest`.
+1. Image: `automaticrippingmachine/automatic-ripping-machine` → `ghcr.io/codemastervy/arm-dvdmenus`, with the version from
+   the compose file.
 2. Add the `dvd-packager` service from the compose file; it needs ARM's media folder (`raw/` inside it) and your
    Jellyfin movies folder.
 3. Keep ports `8086:8080`, `/dev/sr0`, `/dev/dri`, and your ARM volumes and UID/GID as they are.
@@ -101,8 +102,12 @@ Changes to an existing `arm-install.sh`-style setup:
 
 Everything is pinned (base images by digest, libdvdnav/libdvdread/FFmpeg by sha256, actions by SHA). CI rebuilds
 weekly and Dependabot proposes updates; images and plugin versions are published only after every test passes,
-so a broken upstream never reaches your server. Your server only pulls (`docker compose pull`, plugin updates in
-the dashboard).
+so a broken upstream never reaches your server. Plugin updates are in the dashboard.
+
+The two images stay on the version in `DVDMENUS_VERSION` until you change it, so nothing new runs with ARM's full access
+to the server without you choosing it. To update: open Packages on this repo's GitHub page, copy the newest `sha-…` tag
+(both images have the same ones) into `.env`, then `docker compose pull && docker compose up -d`. To go back, put the
+old one in again.
 
 ## Testing
 
